@@ -16,18 +16,19 @@ load_dotenv(ROOT / ".env")
 # Reordered in 3d from live-run 503 rates: transcribe/diagnose/solve now each
 # start on a different model instead of sharing one HEAVY chain, so a model
 # having a bad day doesn't stall two or three tasks at once.
-HEAVY = ["gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.7-flash", "gemini-3.5-flash-lite"]
+# gemini-3.7-flash comes last: in every live run it hung until the timeout.
+HEAVY = ["gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.7-flash"]
 DEFAULT_CHAINS = {
     "transcribe": ["gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.7-flash", "gemini-3.5-flash-lite"],
-    "diagnose":   ["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.7-flash", "gemini-3.5-flash-lite"],
-    "solve":      ["gemini-3.7-flash", "gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite"],
+    "diagnose":   ["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.7-flash"],
+    "solve":      ["gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.7-flash"],
     "assess":     ["gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-3.1-flash-lite-preview", "gemini-3.5-flash-lite"],
     "reply":      ["gemini-3.1-flash-lite-preview", "gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-3-flash-preview"],
 }
 
 
 # Seconds before a hung model is abandoned for the next one in the chain.
-QUICK_TASK_TIMEOUTS = {"assess": 20, "reply": 25}
+QUICK_TASK_TIMEOUTS = {"assess": 20, "reply": 25, "translate": 20, "solve": 45, "diagnose": 45}
 
 
 def _load_chains() -> Dict[str, List[str]]:

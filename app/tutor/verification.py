@@ -61,9 +61,31 @@ def _statements(text: Optional[str]) -> list:
     "2x(x - 3) = 0, so x = 0 or x = 3" arrives as a tuple (working, answer).
     A list is NOT split: [Eq(x, 0), Eq(x, 3)] is one statement of alternatives."""
     parsed = parse_chain(text)
+    if parsed is None and text and "," in text:  # plain "x=0, x=3"
+        parts = [parse_chain(part) for part in _split_top_level(text)]
+        if parts and all(part is not None for part in parts):
+            parsed = tuple(parts)
     if parsed is None:
         return []
-    return list(parsed) if isinstance(parsed, tuple) else [parsed]
+    items = list(parsed) if isinstance(parsed, tuple) else [parsed]
+    # "x = 0, x = 3" is one answer with two alternatives, not working-then-answer.
+    if len(items) > 1 and all(isinstance(item, sp.Equality) and is_solved_form(item) for item in items):
+        return [items]
+    return items
+
+
+def _split_top_level(text: str) -> list:
+    parts, depth, start = [], 0, 0
+    for i, ch in enumerate(text):
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(text[start:i])
+            start = i + 1
+    parts.append(text[start:])
+    return [part.strip() for part in parts if part.strip()]
 
 
 def _compact(text: Optional[str]) -> str:

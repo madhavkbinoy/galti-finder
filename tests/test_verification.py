@@ -210,3 +210,11 @@ def test_fix_followed_by_more_working_still_verifies_the_fix():
     state = _q2_finish_state()
     fix_and_more = _assess("Eq(2*x**2 - 6*x, 0), Eq(2*x*(x - 3), 0)")
     assert verify_fix(state, fix_and_more) is True
+
+
+def test_comma_separated_roots_are_one_answer():
+    from app.tutor.verification import verify_progress
+    state = _q2_finish_state()
+    for form in ["Eq(x, 0), Eq(x, 3)", "x=0, x=3", "[Eq(x, 0), Eq(x, 3)]"]:
+        assert verify_progress(state, _assess(form)) == "final", form
+    assert verify_progress(state, _assess("Eq(x, 0), Eq(x, 2)")) == "wrong"
