@@ -50,7 +50,7 @@ Open **http://localhost:8000**.
 GALTI_FAKE_LLM=1 uvicorn app.main:app --port 8000
 ```
 
-**Tests** (no network needed): `python -m pytest -q tests` (173 tests).
+**Tests** (no network needed): `python -m pytest -q tests` (176 tests).
 
 ### Using it
 1. Choose how the question is given: **photo**, **on the same page** as the working, or **typed**.
@@ -164,7 +164,7 @@ app/
   static/            frontend (plain HTML/CSS/JS, KaTeX)
 eval/                eval cases and runner
 scripts/             try_transcribe, try_analyse, sim_chat, quota, sample generators
-tests/               173 offline tests
+tests/               176 offline tests
 docs/HLD.md          design document
 ```
 
