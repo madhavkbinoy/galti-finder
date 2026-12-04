@@ -13,10 +13,12 @@ import hashlib
 import json
 import logging
 import os
+import re
 import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
+from datetime import timedelta
 from pathlib import Path
 from string import Template
 from typing import Dict, Iterator, List, Optional, Tuple
@@ -27,6 +29,7 @@ from google.genai import errors, types
 
 from ..config import settings
 from ..models import TaggedImage
+from . import usage
 
 PROMPTS_DIR = Path(__file__).parent / "prompts"
 CACHE_DIR = Path(__file__).resolve().parent.parent.parent / ".cache" / "llm"
@@ -154,6 +157,24 @@ def _retry_delay_seconds(exc: errors.APIError, default: float) -> float:
     return default
 
 
+def _quota_limit(exc: errors.APIError) -> Optional[int]:
+    """Google puts the numeric daily/minute cap on the QuotaFailure
+    violation's `quotaValue`; some error messages also spell it out in
+    prose ("... limit: 20 ..."). Returns None if neither is present - the
+    ledger then just can't show a known limit for that model yet."""
+    for entry in _error_detail_entries(exc):
+        if not isinstance(entry, dict):
+            continue
+        for violation in entry.get("violations", []) or []:
+            if isinstance(violation, dict) and violation.get("quotaValue") is not None:
+                try:
+                    return int(violation["quotaValue"])
+                except (TypeError, ValueError):
+                    pass
+    match = re.search(r"limit[:\s]+(\d+)", exc.message or "", re.IGNORECASE)
+    return int(match.group(1)) if match else None
+
+
 def _classify(exc: errors.APIError) -> Tuple[str, float]:
     """Returns (kind, retry_delay_seconds). kind is one of:
     quota_day, quota_minute, unavailable, not_found, other."""
@@ -173,32 +194,48 @@ def _classify(exc: errors.APIError) -> Tuple[str, float]:
 
 # -- single-model call, with the same-model retries ----------------------
 
-def _call_model(model: str, contents: list, config) -> dict:
+def _call_model(model: str, contents: list, config, task: str) -> dict:
+    """Every pass through this loop is one real API attempt, so each is
+    logged to the usage ledger on its way out - including the ones that get
+    silently retried on the same model (per-minute quota, bad JSON) and
+    never reach generate_json's own fallback bookkeeping."""
     retried_quota = False
     retried_json = False
     while True:
+        attempt_start = time.monotonic()
         try:
             response = _get_client().models.generate_content(model=model, contents=contents, config=config)
-            return _parse_json(response.text or "")
+            result = _parse_json(response.text or "")
+            usage.record(task, model, "ok", time.monotonic() - attempt_start)
+            return result
         except errors.APIError as exc:
+            elapsed = time.monotonic() - attempt_start
             kind, delay = _classify(exc)
             if kind == "quota_day":
+                retry_until = usage.now_utc() + timedelta(seconds=delay)
+                usage.record(task, model, "quota_day", elapsed, limit=_quota_limit(exc), retry_until=retry_until)
                 raise _ModelFailure(f"daily quota exhausted (retry in {delay:.0f}s)", time.monotonic() + delay)
             if kind == "quota_minute":
+                usage.record(task, model, "quota_minute", elapsed, limit=_quota_limit(exc))
                 if retried_quota:
                     raise _ModelFailure("per-minute quota still exceeded", time.monotonic() + 60)
                 retried_quota = True
                 time.sleep(min(delay, 20))
                 continue
             if kind == "unavailable":
+                usage.record(task, model, "unavailable", elapsed)
                 raise _ModelFailure(f"{exc.code} {exc.status or ''}".strip(), time.monotonic() + 60)
             if kind == "not_found":
+                usage.record(task, model, "not_found", elapsed)
                 raise _ModelFailure(f"{exc.code} not found", float("inf"))
+            usage.record(task, model, "error", elapsed)
             raise LLMError(f"Gemini error {exc.code}: {exc.message}") from exc
         except (httpx.TransportError, TimeoutError):
             # covers connect errors, read errors and timeouts alike.
+            usage.record(task, model, "network", time.monotonic() - attempt_start)
             raise _ModelFailure("network error", time.monotonic() + 60)
         except json.JSONDecodeError:
+            usage.record(task, model, "bad_json", time.monotonic() - attempt_start)
             if retried_json:
                 raise _ModelFailure("invalid JSON twice", None)
             retried_json = True
@@ -236,6 +273,7 @@ def generate_json(task: str, variables: Dict[str, str], images: Optional[List[Ta
         cache_path = _cache_path(_cache_key(chain, prompt, light, images))
         if cache_path.exists():
             _log_call(task, model="cache", seconds=0.0, cached=True, fallbacks=[])
+            usage.record_cache_hit(task)
             return json.loads(cache_path.read_text())
 
     contents = []
@@ -253,8 +291,19 @@ def generate_json(task: str, variables: Dict[str, str], images: Optional[List[Ta
             fallbacks.append(model)
             reasons.append(f"{model}: unavailable")
             continue
+        # Persistent skip: a daily-quota exhaustion recorded by an earlier
+        # process (the server, an eval run, a try_*.py script) wouldn't show
+        # up in this process's in-memory `_unavailable` yet, so check the
+        # on-disk ledger too before spending a call on a model we already
+        # know is dead for the rest of the quota day.
+        exhausted = usage.exhausted_until(model)
+        if exhausted is not None:
+            _mark_unavailable(model, time.monotonic() + max((exhausted - usage.now_utc()).total_seconds(), 0.0))
+            fallbacks.append(model)
+            reasons.append(f"{model}: daily quota exhausted (from a previous run)")
+            continue
         try:
-            result = _call_model(model, contents, config)
+            result = _call_model(model, contents, config, task)
         except _ModelFailure as failure:
             if failure.cooldown_until is not None:
                 _mark_unavailable(model, failure.cooldown_until)

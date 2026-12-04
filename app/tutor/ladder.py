@@ -24,8 +24,9 @@ LEVELS = [
           "Ask ONE question about the specific rule or concept involved in line {n}, so that answering it "
           "reveals the mistake. Do not state the rule."),
     Level(2, "Parallel example", "Probing",
-          "Show a tiny worked example of the SAME concept with different, simpler numbers (not from their "
-          "question), then ask them to do the same to their line {n}."),
+          "Show a tiny worked example of the SAME concept, using a different variable letter (e.g. y or t, "
+          "never the letter in their question) and different, simpler numbers (not from their question), "
+          "so it can never contain their actual answer, then ask them to do the same to their line {n}."),
     Level(3, "What", "Focus",
           "Tell them exactly which operation to perform on line {n-1} to get a correct line {n} "
           "(e.g. \"take -1 out of -x + 3\"), but not the resulting line."),

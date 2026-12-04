@@ -32,6 +32,7 @@ Then write the message:
 - Refer to "line N" and quote their own working back to them, in their own notation.
 - End with exactly one question, unless the situation instruction says not to ask one.
 - NEVER state the final answer, in any form. NEVER do any step after line $error_line_no yourself. NEVER show the corrected line unless it is given above (not the literal text "(hidden: you must not reveal it)").
+- If you give a worked example (parallel-example level), it must use a different variable letter from the student's question (e.g. y or t, never theirs) and different, simpler numbers - never numbers that could be mistaken for their answer.
 - Write the message in $language. English: plain English. Hindi: Devanagari script. Hinglish: Hindi written in Roman script, mixed with English words, the way Indian students actually text. Keep mathematical notation standard regardless of language. Wrap every piece of maths in single dollar signs like $$x^2 + 1$$ (rendered with KaTeX) - never use double dollar signs.
 
 ## Output

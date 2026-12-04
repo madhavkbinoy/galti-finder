@@ -9,12 +9,14 @@ for how `ClientError`/`ServerError` wrap the raw API response JSON).
 """
 
 import time
+from datetime import timedelta
 
 import httpx
 import pytest
 from google.genai import errors
 
 import app.llm.client as client
+import app.llm.usage as usage
 from app.config import settings
 
 TASK = "assess"  # any task name present in settings.chains; its prompt text is stubbed below
@@ -151,8 +153,14 @@ def _call():
 
 
 @pytest.fixture(autouse=True)
-def _reset_unavailable():
+def _reset_unavailable(monkeypatch, tmp_path):
     client._unavailable.clear()
+    # Every test gets its own ledger file and a cold in-memory usage cache,
+    # so this (mocked, no-network) test run never writes to or reads from
+    # the real .cache/usage.jsonl.
+    monkeypatch.setattr(usage, "LEDGER_PATH", tmp_path / "usage.jsonl")
+    monkeypatch.setattr(usage, "_cache_entries", None)
+    monkeypatch.setattr(usage, "_cache_loaded_at", 0.0)
     yield
     client._unavailable.clear()
 
@@ -310,3 +318,51 @@ def test_cache_reuses_answer_from_fallback_model(monkeypatch, tmp_path):
     second = _call()  # must not touch the fake at all
     assert second == {"ok": 1}
     assert fake.models.calls == ["m1", "m2"]
+
+
+# -- 11. usage ledger: one line per real attempt ----------------------------
+
+def _ledger_lines():
+    import json
+    if not usage.LEDGER_PATH.exists():
+        return []
+    return [json.loads(line) for line in usage.LEDGER_PATH.read_text().splitlines() if line.strip()]
+
+
+def test_each_attempt_is_logged_to_the_usage_ledger(monkeypatch):
+    _patch(monkeypatch, {"m1": [_daily_quota_error()], "m2": ['{"ok": 1}']}, ["m1", "m2"])
+    _call()
+    outcomes = [(entry["model"], entry["outcome"]) for entry in _ledger_lines()]
+    assert outcomes == [("m1", "quota_day"), ("m2", "ok")]
+    quota_entry = _ledger_lines()[0]
+    assert quota_entry["limit"] == 20  # from the fixture's quotaValue "20"
+    assert quota_entry["retry_until"] is not None
+
+
+def test_cache_hit_logged_as_cache_outcome(monkeypatch, tmp_path):
+    fake, _ = _patch(monkeypatch, {"m1": ['{"ok": 1}']}, ["m1", "m2"])
+    monkeypatch.setattr(client, "CACHE_DIR", tmp_path / ".cache" / "llm")
+    monkeypatch.setenv("LLM_CACHE", "1")
+
+    _call()
+    _call()  # served from cache
+    outcomes = [entry["outcome"] for entry in _ledger_lines()]
+    assert outcomes == ["ok", "cache"]
+    assert _ledger_lines()[1]["model"] == "cache"
+
+
+# -- 12. persistent skip: a daily-quota failure recorded by an earlier
+# process is still honoured by a fresh one, where `_unavailable` starts empty.
+
+def test_persistent_skip_across_a_fresh_process(monkeypatch):
+    fake, _ = _patch(monkeypatch, {"m2": ['{"ok": 2}']}, ["m1", "m2"])  # m1 has no script
+    # Simulate a daily-quota failure recorded by an EARLIER process (a
+    # different server run, or an eval script): written straight to the
+    # ledger, never through this process's `_unavailable` dict.
+    usage.record("transcribe", "m1", "quota_day", retry_until=usage.now_utc() + timedelta(minutes=30))
+    assert "m1" not in client._unavailable  # this (fresh) process never marked it itself
+
+    result = _call()
+    assert result == {"ok": 2}
+    assert fake.models.calls == ["m2"]  # m1 was skipped without being called
+    assert "m1" in client._unavailable  # and is now cached locally too, for next time

@@ -565,6 +565,43 @@ If the orientation is still wrong after run 1, do NOT keep re-prompting live: re
 
 ---
 
+## Phase 3d: Usage ledger + live-run fixes
+
+### Why
+The free-tier daily quota resets at **midnight Pacific time (13:30 IST)**. The submission deadline (13:00 IST Saturday) falls before the next reset, so all testing from now until the demo recording draws from ONE daily bucket per model. Every live call must be accounted for.
+
+### 3d.1 Usage ledger (`app/llm/usage.py`, new; called from `client.py`)
+- Append one JSON line per **real API attempt** (success or failure) to `.cache/usage.jsonl`: `{"ts": ISO-8601 with UTC offset, "task", "model", "outcome": "ok"|"quota_day"|"quota_minute"|"unavailable"|"not_found"|"bad_json"|"network"|"error", "seconds", "limit": int|null, "retry_until": ISO|null}`. `limit` is parsed from Google's 429 message when present ("limit: 20"); `retry_until` = now + retryDelay for quota_day.
+- Cache hits append `{"ts", "task", "model": "cache", "outcome": "cache"}`.
+- Writes are thread-safe (a lock) and never raise (a ledger failure must not break a call; log a warning instead).
+- **Persistent skipping:** before trying a model, `client.py` asks `usage.exhausted_until(model)`: the latest `retry_until` among that model's `quota_day` entries if it is in the future. If so, skip the model without calling it (and record it in `fallbacks`). Cache the ledger read in memory, refreshing at most every 30 s.
+- `quota_day_start()`: the most recent midnight in `America/Los_Angeles` (use `zoneinfo`), as an aware datetime.
+
+### 3d.2 `scripts/quota.py`
+Prints a table for the current quota day (since `quota_day_start()`, also shown in IST): per model, ok calls, failed attempts by type, known limit (latest `limit` seen, else "~20 (assumed)"), **estimated remaining** (limit − ok − bad_json − error), "exhausted until HH:MM IST" if applicable, plus total cache hits ("calls saved"). Options: `--by-task` (adds a per-task breakdown), `--hours N` (custom window). Works with an empty or missing ledger.
+
+### 3d.3 Fixes from live run review
+1. `reply.txt` + `ladder.py` level 2: a parallel example must use a **different variable letter** (e.g. y or t instead of x) **and different numbers** from the student's question, so it can never contain the real answer. The `solved` situation must end with "Remember: <takeaway>". Add one sentence to the leak-guard retry note in `service.py`: "If you used a worked example, change its variable letter and numbers."
+2. `config.py` default chains (based on observed 503 rates and to spread heavy quota):
+   - transcribe: `["gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.7-flash", "gemini-3.5-flash-lite"]`
+   - diagnose: `["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.7-flash", "gemini-3.5-flash-lite"]`
+   - solve (runs in the background, so a slow fallback is invisible): `["gemini-3.7-flash", "gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite"]`
+   - assess: unchanged
+   - reply: `["gemini-3.1-flash-lite-preview", "gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-3-flash-preview"]`
+3. Tests: ledger writes (ok, failure with limit and retry_until parsed, cache hit), persistent skip across a fresh `_unavailable` (simulating a new process), ledger write failure doesn't raise, `quota.py` summary on a fixture ledger (including the PT day boundary), chain defaults.
+
+**No live calls.** Seed nothing into the real `.cache/usage.jsonl` from tests (use a tmp path via monkeypatch).
+
+---
+
+## Phase 4 addendum: fake AI mode
+To build and click through the frontend with **zero quota**:
+- Move the canned fake from `tests/fakes.py` into `app/devtools/fake_llm.py` (tests import it from there; keep `tests/fakes.py` as a thin re-export if convenient).
+- `app/main.py`: if env `GALTI_FAKE_LLM=1` at startup, monkeypatch `app.llm.client.generate_json` (and anything that imported it by name) with the fake, and log a loud warning "FAKE AI MODE". The fake must return a plausible quadratic session (transcribe with boxes on `w1`, solve, diagnose with error on line 2, assess labels that depend on the student message: e.g. messages containing "-1(x-3)" or "2x(x-3) - 1" → correct, "answer" → wants_answer, "don't get" → confused, else incorrect; replies that state the level), regardless of which image was uploaded.
+- Run the frontend with `GALTI_FAKE_LLM=1 .venv/bin/uvicorn app.main:app --port 8000`.
+
+---
+
 ## Phase 5 (after review, not delegated yet)
 
 FERMAT subset + user's real photos in `eval/cases.json`, README (setup, approach, results table, credits), demo recording, push.

@@ -13,13 +13,16 @@ load_dotenv(ROOT / ".env")
 # The free tier gives each model its own small daily quota, so every task gets
 # an ordered chain of models to fall back through, and different tasks start
 # on different models so the quotas drain in parallel rather than together.
+# Reordered in 3d from live-run 503 rates: transcribe/diagnose/solve now each
+# start on a different model instead of sharing one HEAVY chain, so a model
+# having a bad day doesn't stall two or three tasks at once.
 HEAVY = ["gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.7-flash", "gemini-3.5-flash-lite"]
 DEFAULT_CHAINS = {
-    "transcribe": HEAVY,
-    "diagnose":   HEAVY,
-    "solve":      ["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.7-flash", "gemini-3.5-flash-lite"],
+    "transcribe": ["gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.7-flash", "gemini-3.5-flash-lite"],
+    "diagnose":   ["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.7-flash", "gemini-3.5-flash-lite"],
+    "solve":      ["gemini-3.7-flash", "gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite"],
     "assess":     ["gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-3.1-flash-lite-preview", "gemini-3.5-flash-lite"],
-    "reply":      ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite-preview", "gemini-flash-lite-latest", "gemini-3-flash-preview"],
+    "reply":      ["gemini-3.1-flash-lite-preview", "gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-3-flash-preview"],
 }
 
 

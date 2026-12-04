@@ -4,8 +4,20 @@ runs of eval/try_* scripts without burning the free-tier quota.
 
 import json
 
+import pytest
+
 import app.llm.client as client
+import app.llm.usage as usage
 from app.models import TaggedImage
+
+
+@pytest.fixture(autouse=True)
+def _tmp_usage_ledger(monkeypatch, tmp_path):
+    """So this (fake-LLM, no-network) test run never touches the real
+    .cache/usage.jsonl: client.py now logs every call/cache-hit to it."""
+    monkeypatch.setattr(usage, "LEDGER_PATH", tmp_path / "usage_ledger" / "usage.jsonl")
+    monkeypatch.setattr(usage, "_cache_entries", None)
+    monkeypatch.setattr(usage, "_cache_loaded_at", 0.0)
 
 
 class _FakeResponse:

@@ -99,7 +99,8 @@ def _guarded_reply(state: SessionState, directive, reply: TutorReply,
     if leak is None:
         return reply
 
-    extra = f"Your previous draft revealed '{leak}'. Rewrite it without revealing that."
+    extra = (f"Your previous draft revealed '{leak}'. Rewrite it without revealing that. "
+            "If you used a worked example, change its variable letter and numbers.")
     retry = respond(state, directive, student_message, extra=extra)
 
     still_leaking = find_leak(retry.message, state.reference, state.diagnosis,
