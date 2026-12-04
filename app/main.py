@@ -3,6 +3,8 @@ calls. See BUILD_PLAN 3.10.
 """
 
 import base64
+import logging
+import os
 from pathlib import Path
 from typing import List, Optional
 
@@ -20,6 +22,19 @@ VALID_MODES = {"photo", "same_page", "typed"}
 VALID_LANGUAGES = {"English", "Hindi", "Hinglish"}
 
 app = FastAPI(title="Galti Finder")
+
+
+# --- fake AI mode (BUILD_PLAN "Phase 4 addendum") ---------------------------
+# GALTI_FAKE_LLM=1 swaps every real Gemini call for a canned, deterministic
+# response (app/devtools/fake_llm.py) so the frontend can be built and clicked
+# through at ZERO quota. This never runs unless that env var is explicitly set.
+if os.environ.get("GALTI_FAKE_LLM") == "1":
+    from .devtools.fake_llm import install_fake_llm
+
+    install_fake_llm()
+    logging.getLogger("galti.llm").warning(
+        "FAKE AI MODE: GALTI_FAKE_LLM=1 - every AI call is a canned response, no Gemini calls will be made."
+    )
 
 
 # --- error handling ----------------------------------------------------------

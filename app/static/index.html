@@ -1,13 +1,204 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <title>Galti Finder</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Galti Finder</title>
+<meta name="description" content="Find where your thinking broke, then fix it yourself.">
+<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" crossorigin="anonymous">
 </head>
 <body>
-  <!-- Placeholder: Phase 4 replaces this with the real upload/confirm/tutor screens. -->
-  <h1>Galti Finder</h1>
-  <p>Find where your thinking broke, then fix it yourself.</p>
-  <p>The API is up. The frontend isn't built yet.</p>
+
+<header class="app-header">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true">&#9998;</span>
+    <div class="brand-text">
+      <h1>Galti Finder</h1>
+      <p class="subtitle">Find where your thinking broke, then fix it yourself.</p>
+    </div>
+  </div>
+  <button type="button" id="teacher-toggle" class="btn btn-ghost" hidden>Teacher view</button>
+</header>
+
+<div id="error-banner" class="banner banner-error" hidden role="alert">
+  <span id="error-banner-text" class="banner-text"></span>
+  <div class="banner-actions">
+    <button type="button" id="error-banner-retry" class="btn btn-small" hidden>Retry</button>
+    <button type="button" id="error-banner-dismiss" class="banner-dismiss" aria-label="Dismiss">&times;</button>
+  </div>
+</div>
+
+<main id="app">
+
+  <!-- ===================== SCREEN 1: UPLOAD ===================== -->
+  <section id="screen-upload" class="screen card">
+    <h2>Check your maths working</h2>
+    <p class="helper">Upload the question and a photo of your handwritten working. We'll find the line where your
+      thinking broke, and coach you to fix it yourself &mdash; never give you the answer.</p>
+
+    <form id="upload-form" novalidate>
+
+      <fieldset class="field">
+        <legend class="field-label">How is the question given?</legend>
+        <div class="segmented" id="mode-segmented" role="radiogroup" aria-label="Question mode">
+          <button type="button" class="segment active" data-mode="photo" role="radio" aria-checked="true">Photo of question</button>
+          <button type="button" class="segment" data-mode="same_page" role="radio" aria-checked="false">Question is on my page</button>
+          <button type="button" class="segment" data-mode="typed" role="radio" aria-checked="false">Type it</button>
+        </div>
+      </fieldset>
+
+      <div class="field" id="mode-photo-field">
+        <label class="field-label" for="question-photo-input">Photo of the question</label>
+        <div class="photo-slot" id="question-photo-slot">
+          <label class="photo-dropzone" for="question-photo-input">
+            <span class="photo-dropzone-icon" aria-hidden="true">+</span>
+            <span>Add a photo of the question</span>
+          </label>
+          <input type="file" id="question-photo-input" accept="image/*" capture="environment" class="visually-hidden-input">
+        </div>
+      </div>
+
+      <div class="field" id="mode-same-page-field" hidden>
+        <p class="helper-box">Write the question at the top of your first working page, then upload that page
+          below as Page 1 of your working.</p>
+      </div>
+
+      <div class="field" id="mode-typed-field" hidden>
+        <label class="field-label" for="question-text-input">Type the question</label>
+        <textarea id="question-text-input" rows="3" placeholder="e.g. Solve by factorisation: 2x&sup2; &minus; 7x + 3 = 0"></textarea>
+      </div>
+
+      <div class="field">
+        <label class="field-label">Your working (up to 3 pages)</label>
+        <p class="helper">Turn each photo so the writing reads normally &mdash; use &#10554; if it's sideways.</p>
+        <div id="working-photos-list" class="working-photos-list"></div>
+        <button type="button" id="add-page-btn" class="btn btn-secondary">+ Add another page</button>
+      </div>
+
+      <div class="field-row">
+        <div class="field">
+          <label class="field-label" for="language-select">Language</label>
+          <select id="language-select">
+            <option value="English">English</option>
+            <option value="Hindi">&#2361;&#2367;&#2306;&#2342;&#2368; Hindi</option>
+            <option value="Hinglish">Hinglish</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="student-question-input">What's confusing you? <span class="optional">(optional)</span></label>
+        <textarea id="student-question-input" rows="2" placeholder="Anything you'd like to mention before we start..."></textarea>
+      </div>
+
+      <p class="field-error" id="upload-validation-error" hidden></p>
+
+      <button type="submit" class="btn btn-primary btn-large" id="upload-submit-btn">Check my work</button>
+    </form>
+  </section>
+
+  <!-- ===================== SCREEN 2: CONFIRM ===================== -->
+  <section id="screen-confirm" class="screen card" hidden>
+    <h2>Here's what I read. Is this what you wrote?</h2>
+    <p class="helper">Fix anything I misread. Don't fix your maths &mdash; I'm here to help with that!</p>
+
+    <div class="confirm-layout">
+      <div class="confirm-images" id="confirm-images"></div>
+      <div class="confirm-right">
+        <div class="field">
+          <label class="field-label" for="confirm-question-text">Question</label>
+          <textarea id="confirm-question-text" rows="2"></textarea>
+        </div>
+        <div class="field">
+          <label class="field-label">Your working, line by line</label>
+          <div id="confirm-lines-list" class="confirm-lines-list"></div>
+        </div>
+        <button type="button" class="btn btn-primary btn-large" id="confirm-submit-btn">Looks right, check it</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== SCREEN 3: TUTOR ===================== -->
+  <section id="screen-tutor" class="screen" hidden>
+
+    <div class="tutor-layout">
+      <div class="tutor-left">
+
+        <div class="question-card">
+          <h3>Question</h3>
+          <p id="tutor-question-text"></p>
+          <button type="button" id="tutor-question-thumb-btn" class="question-thumb-btn" hidden>
+            <img id="tutor-question-thumb" class="question-thumb" alt="Question photo (click to enlarge)">
+          </button>
+        </div>
+
+        <div class="location-badge" id="location-badge" hidden></div>
+
+        <div class="tutor-images" id="tutor-images"></div>
+
+        <div class="no-box-fallback" id="no-box-fallback" hidden>
+          <p class="helper">I can't place a box precisely on the photo, so here's the line to look at:</p>
+          <ol id="fallback-lines-list" class="fallback-lines-list"></ol>
+        </div>
+
+        <div class="hint-meter" id="hint-meter" aria-label="Hint level">
+          <div class="hint-step" data-level="0"><span class="hint-dot"></span><span class="hint-label">Point</span></div>
+          <div class="hint-step" data-level="1"><span class="hint-dot"></span><span class="hint-label">Why</span></div>
+          <div class="hint-step" data-level="2"><span class="hint-dot"></span><span class="hint-label">Example</span></div>
+          <div class="hint-step" data-level="3"><span class="hint-dot"></span><span class="hint-label">What</span></div>
+          <div class="hint-step" data-level="4"><span class="hint-dot"></span><span class="hint-label">Fix</span></div>
+        </div>
+      </div>
+
+      <div class="tutor-right">
+        <div class="chat-panel">
+          <div class="chat-messages" id="chat-messages" aria-live="polite"></div>
+          <div class="typing-indicator" id="typing-indicator" hidden>
+            <span class="typing-label">Tutor is typing</span>
+            <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+          </div>
+          <form id="chat-form" class="chat-input-row">
+            <textarea id="chat-input" rows="1" placeholder="Type your reply&hellip;" aria-label="Your reply"></textarea>
+            <button type="submit" class="btn btn-primary" id="chat-send-btn">Send</button>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <div class="done-card" id="done-card" hidden>
+      <h2>All done!</h2>
+      <p id="done-takeaway"></p>
+      <button type="button" class="btn btn-primary btn-large" id="restart-btn">Try another question</button>
+    </div>
+
+  </section>
+
+</main>
+
+<div id="progress-overlay" class="progress-overlay" hidden>
+  <div class="progress-card">
+    <div class="spinner" aria-hidden="true"></div>
+    <p id="progress-text">Working&hellip;</p>
+  </div>
+</div>
+
+<div id="teacher-scrim" class="scrim" hidden></div>
+<aside id="teacher-panel" class="teacher-panel" hidden aria-label="Teacher view">
+  <div class="teacher-panel-header">
+    <h2>Teacher view</h2>
+    <button type="button" id="teacher-close-btn" class="btn btn-ghost" aria-label="Close teacher view">&times;</button>
+  </div>
+  <div class="teacher-panel-body" id="teacher-panel-body"></div>
+</aside>
+
+<div id="image-lightbox" class="lightbox" hidden>
+  <button type="button" id="lightbox-close" class="btn btn-ghost lightbox-close" aria-label="Close">&times;</button>
+  <img id="lightbox-img" alt="">
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+<script src="app.js"></script>
 </body>
 </html>
