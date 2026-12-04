@@ -701,6 +701,12 @@
 
     renderTutorImages();
 
+    // A finished session hides the chat box behind the done card; a new
+    // session must bring both back to their starting state.
+    setHidden($("chat-form"), false);
+    setHidden($("done-card"), true);
+    $("chat-input").value = "";
+
     if (state.spotActive) {
       enterSpotMode();
     } else {
