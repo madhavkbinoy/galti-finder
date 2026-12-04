@@ -11,6 +11,8 @@ from .state_machine import SITUATIONS
 
 SYMPY_MARK = {True: "✓", False: "✗", None: "?"}
 HISTORY_TURNS = 6
+# The one-line rule to remember belongs at the end, once the student has solved it.
+TAKEAWAY_SITUATIONS = {"solved"}
 
 
 def _prev_label(n: int) -> str:
@@ -83,7 +85,8 @@ def respond(state: SessionState, directive: Directive, student_message: Optional
                               else diagnosis.error_description if diagnosis else ""),
         "correct_so_far": diagnosis.correct_so_far if diagnosis else "",
         "corrected_step": corrected_step,
-        "takeaway": diagnosis.takeaway if diagnosis else "",
+        "takeaway": (diagnosis.takeaway if diagnosis and directive.situation in TAKEAWAY_SITUATIONS
+                     else "(not yet: the rule is saved for the very end, do not state any general rule now)"),
         "level_name": level.name,
         "level_instruction": _fill(level.instruction, error_line_no),
         "situation_instruction": _fill(SITUATIONS[directive.situation], error_line_no),

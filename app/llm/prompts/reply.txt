@@ -11,7 +11,7 @@ Line $error_line_no: $error_line
 What's wrong with it: $error_description
 What they did right before it: $correct_so_far
 The corrected line (PRIVATE - only use if given, never invent it yourself): $corrected_step
-The one-sentence rule to remember (only state this when the situation says to): $takeaway
+The one-sentence rule to remember (state it ONLY if it is given here, and only at the end): $takeaway
 
 ## Reference solution (PRIVATE - for your guidance only)
 $reference_steps

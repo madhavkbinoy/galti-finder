@@ -31,7 +31,7 @@ LEVELS = [
           "Tell them exactly which operation to perform on line {n-1} to get a correct line {n} "
           "(e.g. \"take -1 out of -x + 3\"), but not the resulting line."),
     Level(4, "Fix the step", "Telling",
-          "Show the corrected line {n} (given below), explain in one sentence why it is correct, then ask "
+          "Show the corrected line {n} (given below), explain in one sentence why this line is correct (about this line only, not a general rule), then ask "
           "them to carry on to the end themselves."),
 ]
 
@@ -56,5 +56,5 @@ FINISH_LEVELS = [
           "but not the resulting line."),
     Level(4, "Fix the step", "Telling",
           "Show exactly ONE next step from the reference solution (never the final answer), explain in "
-          "one sentence why it is correct, then ask them to continue from there themselves."),
+          "one sentence why this step is correct (about this step only, not a general rule), then ask them to continue from there themselves."),
 ]
