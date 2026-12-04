@@ -4,7 +4,7 @@
 
 An AI maths tutor for Class 10 students. A student uploads a photo of a question and their handwritten attempt. Galti Finder reads the working line by line, draws a red box around the **first line where the reasoning broke**, and coaches the student to fix it themselves with hints that get stronger only as much as they need. It never hands over the answer.
 
-> 🎥 **Demo video (≤ 5 min):** _link to be added_
+> 🎥 **Demo video (≤ 5 min):** [watch on Google Drive](https://drive.google.com/drive/folders/1BZSB1CXJLKF4E3F7xlsr6GcR-BMYmQ8Q?usp=sharing)
 > It shows two students on the same real handwritten question: one who gets it after a single nudge, and one who stays confused, asks for the answer, and is guided there step by step.
 
 ---
