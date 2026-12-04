@@ -1,0 +1,162 @@
+# Galti Finder
+
+**Find where your thinking broke, then fix it yourself.**
+
+An AI maths tutor for Class 10 students. A student uploads a photo of a question and their handwritten attempt. Galti Finder reads the working line by line, draws a red box around the **first line where the reasoning broke**, and coaches the student to fix it themselves with hints that get stronger only as much as they need. It never hands over the answer.
+
+> 🎥 **Demo video (≤ 5 min):** _link to be added_
+> It shows two students on the same real handwritten question: one who gets it after a single nudge, and one who stays confused, asks for the answer, and is guided there step by step.
+
+---
+
+## Setup
+
+Requirements: Python 3.9+ and a free Gemini API key from [Google AI Studio](https://aistudio.google.com).
+
+```bash
+git clone https://github.com/madhavkbinoy/galti-finder.git
+cd galti-finder
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+
+cp .env.example .env          # then put your key in GEMINI_API_KEY
+uvicorn app.main:app --port 8000
+```
+
+Open **http://localhost:8000**.
+
+**No key, or want to try the UI without spending quota?** Run in fake-AI mode, which serves canned responses for a sample quadratic so every screen can be clicked through:
+
+```bash
+GALTI_FAKE_LLM=1 uvicorn app.main:app --port 8000
+```
+
+**Tests** (no network needed): `python -m pytest -q tests` (127 tests).
+
+### Using it
+1. Choose how the question is given: **photo**, **on the same page** as the working, or **typed**.
+2. Add 1–3 photos of the working. Use the rotate buttons so the writing reads upright.
+3. Check the lines it read and fix any misreads (not your maths!).
+4. Chat with the tutor. **Teacher view** (top right) shows what's happening behind the scenes.
+
+---
+
+## How it works
+
+The guiding rule: **Gemini reads and talks; plain code checks the maths and controls the teaching.**
+
+```
+photos ──► Transcribe (Gemini vision) ──► Confirm screen (student fixes misreads)
+             copy every line EXACTLY,          │
+             mistakes included                 ▼
+                         ┌── Solve blind (Gemini, never sees the student's work)
+                         ├── Diagnose: earliest wrong line or "none" (Gemini)
+                         └── SymPy: does each line follow from the one before?
+                                        │
+                                        ▼
+                          Locator (code): combine both verdicts
+                                        │
+                                        ▼
+            Tutor loop: assess reply (Gemini) → state machine + hint ladder (code)
+                        → write hint (Gemini) → leak guard (code) → student
+```
+
+| Step | What happens | AI or code |
+|---|---|---|
+| **Transcribe** | Reads the question and every line of working, **copying mistakes exactly**. Each line gets a SymPy form, a kind (equation, system, expression, arithmetic, reasoning) and a bounding box on the photo. | Gemini |
+| **Confirm** | The student checks the transcription and fixes misread lines. Handwriting misreads are the biggest failure source, and this screen catches them. | Student |
+| **Solve blind** | A reference solution produced *without* seeing the student's attempt, so the model isn't anchored by their mistake. Runs in the background while the student is on the confirm screen. | Gemini |
+| **SymPy check** | Deterministically checks each line against the previous one: same solution set for equations, same joint solution for systems, equal value for expressions, correct numbers for arithmetic lines. Catches sign slips, lost roots (dividing by *x*), (a+b)² = a²+b², and so on. | Code |
+| **Diagnose** | Finds the earliest wrong line (or −1), describes the specific misconception, notes what was right before it, and stores the corrected step privately. | Gemini |
+| **Locate** | Combines both verdicts with fixed rules. If they **agree**, the box is red and confident. SymPy wins on lines it can check; Gemini covers proofs and word problems. If they **disagree**, the tutor asks the student to explain the step instead of declaring an error. | Code |
+| **Tutor loop** | Each reply is labelled (correct / incorrect / confused / question / off-topic / wants the answer). A **SymPy check of the student's fix overrides the AI's label**. A state machine picks the hint level and Gemini writes the hint. | Both |
+| **Leak guard** | Before any hint is shown, code checks it for the final answer (or the corrected line, before the last level). If found, the hint is regenerated, then falls back to a safe nudge. | Code |
+
+### The hint ladder
+
+| Level | Name | Example (student wrote `2x = 6` from `2x² = 6x`) |
+|---|---|---|
+| 0 | **Point** | "Look at line 2. How did you get there from line 1?" |
+| 1 | **Why** | "If x were 0, would the original equation still be true?" |
+| 2 | **Parallel example** | The same idea with a different letter and numbers |
+| 3 | **What** | "Instead of dividing by x, move everything to one side." |
+| 4 | **Fix the step** | Shows only the corrected line 2. The student still finishes the problem. |
+
+A student who's **stuck** moves up a level. One who's **making progress** stays put. Asking for the answer is refused kindly. The quick student in the demo finishes at level 0; the confused one climbs to level 3. The session ends with a one-line takeaway ("Remember: never divide by a variable…").
+
+### Free-tier engineering
+The project runs entirely on Gemini's free tier, which allows ~20 requests per model per day (reset at midnight Pacific). To make that workable:
+- **Per-task model chains with automatic fallback** (`app/config.py`, `app/llm/client.py`). Each task starts on a different model, so quotas drain in parallel. On a daily-quota error the model is skipped until its reset time; on overload or a timeout the next model is tried. Bad requests fail loudly instead.
+- **A usage ledger** (`.cache/usage.jsonl`) records every real call. `python scripts/quota.py` shows calls and estimated remaining per model.
+- **A development response cache** (`LLM_CACHE=1`, used by the scripts and eval only) means repeat tests cost nothing.
+- **Fake-AI mode** for zero-quota UI work.
+
+### Languages
+Replies can be in **English, Hindi or Hinglish**. Reasoning stays in English internally and only the student-facing message is translated (models reason less reliably in Indian languages).
+
+---
+
+## Results
+
+Evaluated on my own handwritten photos (real notebook paper, phone camera, three of them taken sideways) and synthetic handwriting-style pages.
+
+| Case | Mistake | Flagged line | SymPy & Gemini |
+|---|---|---|---|
+| Solve 3(x − 2) = 2x + 5 | 3x − 2 (only x multiplied by 3) | ✅ correct | agree |
+| Solve 2x² = 6x | divided by x, lost x = 0 | ✅ correct | agree |
+| Evaluate 2 sin 30° + 3 tan 45° − cos 60° | used sin 30° = √3/2 | ✅ correct | agree |
+| Sum of 15 terms of AP 2, 5, 8 | none (correct work) | _final run pending_ | — |
+
+Live tutoring on the 2x² = 6x photo: the quick student fixed it in one turn; the confused student went Point → Why → Example → What, was refused when asking for the answer, fixed the line (verified by SymPy), and reached x = 0, 3 themselves. **No answer leaks in either conversation.**
+
+_The real photos are kept out of the repo for privacy; the synthetic samples in `samples/synthetic/` are included. `python eval/run_eval.py` runs the evaluation._
+
+---
+
+## Project layout
+
+```
+app/
+  main.py            FastAPI routes (upload, confirm, turn, teacher view)
+  service.py         orchestration for each request
+  image_prep.py      photo normalisation (EXIF, HEIC, resize, rotate)
+  llm/               Gemini client with fallback chains, usage ledger, prompts/
+  pipeline/          transcriber, solver, diagnoser, locator, analyse
+  verify/            SymPy step checker
+  tutor/             ladder, state machine, assessor, responder, verification, leak guard
+  session/           in-memory session store
+  devtools/          fake AI for zero-quota development
+  static/            frontend (plain HTML/CSS/JS, KaTeX)
+eval/                eval cases and runner
+scripts/             try_transcribe, try_analyse, sim_chat, quota, sample generators
+tests/               127 offline tests
+docs/HLD.md          design document
+```
+
+---
+
+## Limitations
+
+- **Free-tier quota** limits how many sessions can run per day. When the stronger models run out, the fallback Lite models read messy handwriting less reliably.
+- **SymPy covers algebra, arithmetic and trigonometry**. Geometry proofs and word-problem setup rely on Gemini's judgement alone (flagged with lower confidence).
+- **Speed:** a full analysis takes ~30–60 s on the free tier, and each hint ~2–15 s.
+- Sessions live in memory, so restarting the server clears them.
+- The evaluation set is small (a handful of real and synthetic cases), so the results show the approach works rather than measuring accuracy at scale.
+
+---
+
+## Credits
+
+**Libraries:** [FastAPI](https://fastapi.tiangolo.com), [Uvicorn](https://www.uvicorn.org), [SymPy](https://www.sympy.org), [Pillow](https://python-pillow.org), [pillow-heif](https://github.com/bigcat88/pillow_heif), [google-genai](https://github.com/googleapis/python-genai), [python-dotenv](https://github.com/theskumar/python-dotenv), [httpx](https://www.python-httpx.org), [pytest](https://pytest.org), [KaTeX](https://katex.org), [Feather icons](https://feathericons.com) (rotate icons, MIT).
+
+**Research that shaped the design:**
+- *FERMAT* (AI4Bharat, ACL 2025) and *DrawEduMath* (NAACL 2025): vision models misread handwriting and tend to assume student work is correct, hence "copy mistakes exactly" plus the confirm screen.
+- *ProcessBench* (Qwen, 2024): the "earliest wrong step or −1" output contract.
+- *Stepwise Verification and Remediation of Student Reasoning Errors* (EMNLP 2024): solve with a reference solution and separate diagnosis from the reply.
+- *LLMs cannot find reasoning errors, but can correct them* (BIG-Bench Mistake, ACL 2024 Findings): why locating the error is the hard part.
+- *MathDial* (EMNLP 2023 Findings): teachers scaffold first and reveal late, the basis for the hint ladder.
+- *Bridging the Novice-Expert Gap* (Bridge, NAACL 2024): plan error type → strategy → intention before replying.
+- *MRBench* (NAACL 2025): tutor evaluation dimensions and how often models leak answers.
+
+**AI assistance:** built with the help of Claude Code (Anthropic) for planning, implementation and review, as permitted by the assignment.

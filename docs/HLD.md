@@ -1,4 +1,6 @@
-# Seekho AI Maths Tutor: High-Level Design
+# Galti Finder: High-Level Design
+
+> **Status: as built** (updated after implementation). Section 13 lists what changed from the original plan and why.
 
 ## 0. Summary
 
@@ -32,45 +34,49 @@ A Class 10 student uploads the **question** (photo, same page, or typed) and **1
 ## 2. Package layout
 
 ```
-seekho-tutor/
+galti-finder/
 ├── app/
-│   ├── main.py              # API layer (FastAPI routes)
-│   ├── config.py            # settings from .env
+│   ├── main.py              # API layer (FastAPI routes); GALTI_FAKE_LLM=1 switches on fake AI
+│   ├── service.py           # orchestration: upload → confirm → turn → teacher view
+│   ├── config.py            # settings + per-task model fallback chains
 │   ├── models.py            # shared data shapes (Pydantic)
-│   ├── image_prep.py        # normalise + tag uploaded images
+│   ├── image_prep.py        # normalise, tag and rotate images
 │   ├── llm/
-│   │   ├── client.py        # the ONLY module that talks to Gemini
+│   │   ├── client.py        # the ONLY module that talks to Gemini (fallback, cache, call log)
+│   │   ├── usage.py         # usage ledger: every real call, quota-day accounting
 │   │   └── prompts/         # transcribe / solve / diagnose / assess / reply .txt
 │   ├── pipeline/            # runs once per attempt
 │   │   ├── transcriber.py
 │   │   ├── solver.py
 │   │   ├── diagnoser.py
-│   │   └── locator.py
+│   │   ├── locator.py
+│   │   └── analyse.py       # solve → diagnose → SymPy → locate
 │   ├── verify/
 │   │   └── sympy_checker.py # deterministic maths checks
 │   ├── tutor/               # runs once per student message
 │   │   ├── ladder.py
 │   │   ├── state_machine.py
 │   │   ├── assessor.py
+│   │   ├── verification.py  # SymPy check of the student's fix / final answer
 │   │   ├── responder.py
 │   │   └── leak_guard.py
 │   ├── session/
-│   │   └── store.py
+│   │   └── store.py         # in-memory sessions + background solve futures
+│   ├── devtools/
+│   │   └── fake_llm.py      # canned AI responses for zero-quota UI work and tests
 │   └── static/              # index.html, app.js, styles.css
-├── eval/
-│   ├── cases/               # FERMAT subset + own photos, with labels
-│   ├── run_eval.py
-│   ├── sim_students.py
-│   └── rubric.md
-├── samples/                 # demo photos (quick + confused student)
-├── docs/HLD.md
+├── eval/                    # cases.json (synthetic + real), run_eval.py, results.md
+├── scripts/                 # try_transcribe, try_analyse, sim_chat, quota, sample generators
+├── samples/synthetic/       # handwriting-style test pages (real photos stay local, git-ignored)
+├── tests/                   # offline pytest suite
+├── docs/HLD.md, docs/BUILD_PLAN.md
 ├── .env.example
 └── README.md
 ```
 
 **Layering rules:**
 1. Only `llm/client.py` imports the Gemini SDK.
-2. `verify/`, `state_machine`, `ladder` and `leak_guard` contain no AI: pure, unit-testable code.
+2. `verify/`, `locator`, `state_machine`, `ladder`, `verification` and `leak_guard` contain no AI: pure, unit-testable code.
 3. `main.py` only routes requests. All logic lives in `pipeline/` and `tutor/`.
 
 ## 3. Dependency diagram
@@ -115,7 +121,7 @@ Rules:
 |---|---|---|---|
 | `config.py` | Reads the API key, model name, default language, max working pages (3) and retry limits from `.env`. Fails with a clear message if the key is missing. | `settings.*` | No |
 | `models.py` | Single source of truth for data shapes (section 6) | — | No |
-| `image_prep.py` | For each image: fix EXIF rotation, convert to RGB, resize to about 1600px, and tag with an ID and role (`question` / `working`) and page number. The same normalised images go to Gemini and the browser, so the boxes line up. | `normalise_all(uploads) → [TaggedImage]` | No |
+| `image_prep.py` | For each image: fix EXIF rotation, convert to RGB (HEIC supported), resize to about 1600px, and tag with an ID and role (`question` / `working`) and page number. The same normalised images go to Gemini and the browser, so the boxes line up. `rotate_image` is used by scripts/eval to simulate the student's rotate buttons. | `prepare_images(question, working) → [TaggedImage]`, `rotate_image(img, deg)` | No |
 | `llm/client.py` | Sends a prompt with zero or more labelled images and returns JSON. Retries with backoff on 429, counts calls per session, raises a clean error on malformed JSON. | `generate_json(task, variables, images=[]) → dict` | Wrapper |
 | `llm/prompts/` | One template per AI task, kept out of code | — | — |
 | `session/store.py` | In-memory sessions keyed by ID (swappable for Redis) | `create / get / save` | No |
@@ -170,7 +176,7 @@ SessionState  {
   transcript, reference, diagnosis, location,
   phase, ladder_level (0..4), stuck_count,
   history[{role, text, label?, level?}],
-  llm_calls
+  llm_calls, calls[{stage, task, model, seconds, cached, fallbacks}]
 }
 ```
 
@@ -227,6 +233,7 @@ An image call on the free tier takes about 15–20 s. Two measures keep the wait
 1. **Upload:**
    - question mode tabs: Photo / Same page / Type it
    - working photo slots (1–3)
+   - **rotate left / right buttons on every photo**: the browser redraws the photo through a canvas and uploads it upright, so the server never has to guess orientation
    - language selector (English / Hindi / Hinglish)
    - optional "What's confusing you?" box
 2. **Confirm:**
@@ -244,7 +251,7 @@ An image call on the free tier takes about 15–20 s. Two measures keep the wait
      - verdict source
      - hidden plan
      - ladder history
-     - call count
+     - call log: stage, task, **which model answered**, seconds, cache hit, fallbacks
 
 ## 10. Gemini call budget
 
@@ -253,17 +260,29 @@ An image call on the free tier takes about 15–20 s. Two measures keep the wait
 | Upload (all images in one call) | 1 |
 | Confirm (solve + diagnose + opening reply) | 3 |
 | Each turn (assess + reply) | 2, plus 1 on a rare leak regenerate |
-| Quick student (~3 turns) | ≈ 10 |
-| Confused student (~6 turns) | ≈ 16 |
+| Quick student (2 turns) | ≈ 8 (3 heavy + 5 light) |
+| Confused student (5 turns) | ≈ 14 (3 heavy + 11 light) |
+
+**Model routing (free tier, ~20 requests/day per model, reset at midnight Pacific = 13:30 IST):**
+
+| Task | Chain (first choice → fallbacks) |
+|---|---|
+| transcribe | gemini-3-flash-preview → 3.5-flash → 3.7-flash → 3.5-flash-lite |
+| solve (background) | gemini-3.7-flash → 3.5-flash → 3-flash-preview → 3.5-flash-lite |
+| diagnose | gemini-3.5-flash → 3-flash-preview → 3.7-flash → 3.5-flash-lite |
+| assess | gemini-3.1-flash-lite → flash-lite-latest → 3.1-flash-lite-preview → 3.5-flash-lite |
+| reply | gemini-3.1-flash-lite-preview → 3.5-flash-lite → flash-lite-latest → 3-flash-preview |
+
+Each task starts on a different model so quotas drain in parallel. Overrides: `GEMINI_CHAIN_<TASK>` in `.env`.
 
 ## 11. Evaluation (offline)
 
 | Item | Content |
 |---|---|
-| `eval/cases/` | ~25 Class 10-relevant FERMAT cases, plus 6–10 own photos covering separate-photo and multi-page cases and 3–4 fully correct attempts. Each case is labelled with the correct line (or −1) and the error description. |
-| `run_eval.py` | Runs upload → confirm without UI edits and reports:<br>• line transcription accuracy<br>• question-reading accuracy<br>• error-line accuracy / F1 (incl. −1)<br>• false alarm rate<br>• SymPy–Gemini agreement rate<br>Throttled for the free tier. |
-| `sim_students.py` | Quick and confused personas driving `/api/turn`. Measures the leak rate (target 0) and turns until fixed. Regression tests only, not the demo. |
-| `rubric.md` | MRBench 8 dimensions, hand-scored on the two demo transcripts, reported in the README |
+| `eval/cases.json` | Synthetic handwriting-style pages (quadratic sign slip, identity, simultaneous equations, arithmetic slip, correct AP, inverted trig ratio) and the author's real photos (linear, quadratic lost root, correct AP, trig value). Real cases are scored by whether the flagged line *contains* the wrong part, so line numbering doesn't matter. |
+| `run_eval.py` | Runs transcribe → analyse and reports error-line accuracy (incl. −1), false alarms, SymPy–Gemini agreement and timing; quota failures are reported separately from pipeline failures. |
+| `scripts/sim_chat.py` | Scripted quick and confused students through the real tutor pipeline; reports levels, labels, SymPy verification and leaks. |
+| Planned but not built | A FERMAT subset (quota too small to evaluate at scale) and an MRBench hand-scored rubric. |
 
 ## 12. Build order
 
@@ -272,6 +291,18 @@ An image call on the free tier takes about 15–20 s. Two measures keep the wait
 3. **Tutoring:** `ladder`, `state_machine`, `assessor`, `responder`, `leak_guard`.
 4. **Frontend:** upload (3 modes), confirm, tutor, teacher view.
 5. **Delivery:** `sim_students`, demo photos, video, README, push.
+
+## 13. Changes from the original plan
+
+| Planned | Built | Why |
+|---|---|---|
+| A single Gemini model | **Per-task model chains with fallback** + usage ledger + `scripts/quota.py` | Free tier is ~20 requests/day per model; billing was ruled out |
+| Rotation handled only via EXIF | **Rotate buttons before upload** | Real photos were sideways with no EXIF hint; asking Gemini for the rotation failed on a real photo (it confused clockwise and counter-clockwise), so a deterministic student action replaced it |
+| — | **`arithmetic` line kind** | Calculation slips are a top error type; SymPy can check them on their own |
+| — | **Dev response cache** (`LLM_CACHE=1`) and **fake-AI mode** (`GALTI_FAKE_LLM=1`) | Test and build the UI without spending quota |
+| Leak guard on answer strings | **Ignores answers the student already wrote** | A partly correct student answer (x = 3 of x = 0, 3) was triggering false leaks |
+| Parallel examples | **Must use a different letter and numbers** | Examples reusing x collided with the answer and were blocked |
+| FERMAT eval subset | Not done | Quota; evaluated on own photos + synthetic pages instead |
 
 ## Appendix A: Who does what
 

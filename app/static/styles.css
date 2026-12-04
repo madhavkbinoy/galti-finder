@@ -248,11 +248,16 @@ textarea:focus, select:focus, input:focus { outline: 2px solid var(--ink-blue); 
   top: 0.4rem;
   right: 0.4rem;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 0.35rem;
+  max-width: calc(100% - 0.8rem);
 }
 .icon-btn {
-  width: 2.1rem;
-  height: 2.1rem;
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
   border-radius: 50%;
   border: none;
   background: rgba(38, 48, 61, 0.72);
@@ -262,11 +267,18 @@ textarea:focus, select:focus, input:focus { outline: 2px solid var(--ink-blue); 
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: transform var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+  box-shadow: var(--shadow);
+  transition: transform var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
 .icon-btn:hover { background: var(--ink-blue-dark); }
 .icon-btn:active { transform: scale(0.9); }
-.icon-btn.rotate-btn { font-size: 1.25rem; }
+.icon-btn:focus-visible { outline: 2px solid var(--ink-blue); outline-offset: 2px; }
+.icon-btn svg { width: 18px; height: 18px; display: block; }
+.icon-btn.rotate-btn {
+  background: #fff;
+  color: var(--ink-blue-dark);
+}
+.icon-btn.rotate-btn:hover { background: var(--ink-blue-soft); }
 .icon-btn.remove-btn { background: rgba(194, 52, 47, 0.82); }
 .icon-btn.remove-btn:hover { background: var(--red); }
 

@@ -196,9 +196,60 @@
     slot.previewUrl = blob ? URL.createObjectURL(blob) : null;
   }
 
-  async function rotateSlot(slot) {
-    slot.rotation = (slot.rotation + 90) % 360;
+  async function rotateSlot(slot, direction) {
+    const delta = direction === "left" ? 270 : 90;
+    slot.rotation = (slot.rotation + delta) % 360;
     await applyRotationToSlot(slot);
+  }
+
+  // Inline SVG icons for the rotate buttons (font glyphs like &#10554; render as
+  // broken tofu boxes on some systems - SVG always renders). Paths are the
+  // Feather "rotate-ccw" / "rotate-cw" icons.
+  function rotateIconSvg(direction) {
+    if (direction === "left") {
+      return (
+        '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" ' +
+        'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+        '<polyline points="1 4 1 10 7 10"></polyline>' +
+        '<path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>' +
+        "</svg>"
+      );
+    }
+    return (
+      '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" ' +
+      'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<polyline points="23 4 23 10 17 10"></polyline>' +
+      '<path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>' +
+      "</svg>"
+    );
+  }
+
+  function rotateButtonsHtml() {
+    return (
+      '<button type="button" class="icon-btn rotate-btn rotate-left-btn" title="Rotate left" aria-label="Rotate left">' +
+      rotateIconSvg("left") +
+      "</button>" +
+      '<button type="button" class="icon-btn rotate-btn rotate-right-btn" title="Rotate right" aria-label="Rotate right">' +
+      rotateIconSvg("right") +
+      "</button>"
+    );
+  }
+
+  function wireRotateButtons(actions, slot, rerender) {
+    const leftBtn = actions.querySelector(".rotate-left-btn");
+    const rightBtn = actions.querySelector(".rotate-right-btn");
+    if (leftBtn) {
+      leftBtn.addEventListener("click", async () => {
+        await rotateSlot(slot, "left");
+        rerender();
+      });
+    }
+    if (rightBtn) {
+      rightBtn.addEventListener("click", async () => {
+        await rotateSlot(slot, "right");
+        rerender();
+      });
+    }
   }
 
   // ------------------------------------------------------------------
@@ -242,17 +293,11 @@
         ? '<p class="helper-box">Added: ' + escapeForAttr(slot.file.name) + " (preview unavailable, but it will still upload)</p>"
         : `<img src="${src}" alt="Question photo preview">`) +
       '<div class="photo-preview-actions">' +
-      (slot.unreadable ? "" : '<button type="button" class="icon-btn rotate-btn" title="Rotate 90°" aria-label="Rotate photo">&#10554;</button>') +
+      (slot.unreadable ? "" : rotateButtonsHtml()) +
       '<button type="button" class="icon-btn remove-btn" title="Remove" aria-label="Remove photo">&times;</button>' +
       "</div></div>";
     const actions = container.querySelector(".photo-preview-actions");
-    const rotateBtn = actions.querySelector(".rotate-btn");
-    if (rotateBtn) {
-      rotateBtn.addEventListener("click", async () => {
-        await rotateSlot(slot);
-        renderQuestionPhotoSlot();
-      });
-    }
+    wireRotateButtons(actions, slot, renderQuestionPhotoSlot);
     actions.querySelector(".remove-btn").addEventListener("click", () => {
       if (slot.previewUrl) URL.revokeObjectURL(slot.previewUrl);
       state.questionPhoto = null;
@@ -299,7 +344,7 @@
             ? '<p class="helper-box">Added: ' + escapeForAttr(slot.file.name) + " (preview unavailable, but it will still upload)</p>"
             : `<img src="${src}" alt="Working page ${i + 1} preview">`) +
           '<div class="photo-preview-actions">' +
-          (slot.unreadable ? "" : '<button type="button" class="icon-btn rotate-btn" title="Rotate 90°" aria-label="Rotate photo">&#10554;</button>') +
+          (slot.unreadable ? "" : rotateButtonsHtml()) +
           '<button type="button" class="icon-btn remove-btn" title="Remove" aria-label="Remove photo">&times;</button>' +
           "</div></div>";
       }
@@ -315,13 +360,7 @@
         });
       } else {
         const actions = slotWrap.querySelector(".photo-preview-actions");
-        const rotateBtn = actions.querySelector(".rotate-btn");
-        if (rotateBtn) {
-          rotateBtn.addEventListener("click", async () => {
-            await rotateSlot(slot);
-            renderWorkingPhotosList();
-          });
-        }
+        wireRotateButtons(actions, slot, renderWorkingPhotosList);
         actions.querySelector(".remove-btn").addEventListener("click", () => {
           if (slot.previewUrl) URL.revokeObjectURL(slot.previewUrl);
           state.workingPhotos.splice(i, 1);
