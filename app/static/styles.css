@@ -75,6 +75,8 @@ p { margin: 0 0 0.6em; }
 
 /* --- layout shells --- */
 
+.header-actions { display: flex; align-items: center; gap: 0.5rem; }
+
 .app-header {
   display: flex;
   align-items: center;

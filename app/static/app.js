@@ -54,6 +54,7 @@
     setHidden($("screen-upload"), name !== "upload");
     setHidden($("screen-confirm"), name !== "confirm");
     setHidden($("screen-tutor"), name !== "tutor");
+    setHidden($("new-question-btn"), name === "upload");
     window.scrollTo({ top: 0, behavior: "auto" });
   }
 
@@ -808,15 +809,18 @@
     $("chat-messages").scrollTop = $("chat-messages").scrollHeight;
 
     const retry = () => submitSpotGuess(line);
+    const sessionId = state.sessionId;
     try {
       const data = await apiCall("/api/spot", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ session_id: state.sessionId, line }),
+        body: JSON.stringify({ session_id: sessionId, line }),
       });
+      if (state.sessionId !== sessionId) return;  // they left for a new question meanwhile
       setHidden($("typing-indicator"), true);
       onSpotSuccess(data, line);
     } catch (err) {
+      if (state.sessionId !== sessionId) return;
       setHidden($("typing-indicator"), true);
       disableSpotButtons(false);
       showError(err.message, retry);
@@ -1015,16 +1019,19 @@
     input.style.height = "auto";
     setChatBusy(true);
 
+    const sessionId = state.sessionId;
     const doSend = async () => {
       try {
         const data = await apiCall("/api/turn", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ session_id: state.sessionId, message }),
+          body: JSON.stringify({ session_id: sessionId, message }),
         });
+        if (state.sessionId !== sessionId) return;  // they left for a new question meanwhile
         setChatBusy(false);
         onTurnSuccess(data);
       } catch (err) {
+        if (state.sessionId !== sessionId) return;
         setChatBusy(false);
         showError(err.message, doSend);
       }
@@ -1048,7 +1055,9 @@
     refreshTeacherViewIfOpen();
   }
 
-  $("restart-btn").addEventListener("click", () => {
+  // Leaving a session at any point (e.g. the student worked it out halfway
+  // through) and starting again from the upload screen.
+  function startNewQuestion() {
     state.sessionId = null;
     state.images = [];
     state.question = null;
@@ -1063,9 +1072,15 @@
     overlays.length = 0;
     setHidden($("teacher-toggle"), true);
     closeTeacherPanel();
+    hideError();
+    setChatBusy(false);
+    setHidden($("typing-indicator"), true);
     resetUploadForm();
     showScreen("upload");
-  });
+  }
+
+  $("restart-btn").addEventListener("click", startNewQuestion);
+  $("new-question-btn").addEventListener("click", startNewQuestion);
 
   // ------------------------------------------------------------------
   // Teacher view
