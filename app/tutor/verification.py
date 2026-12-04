@@ -39,7 +39,12 @@ def verify_fix(state: SessionState, assessment: Assessment) -> Optional[bool]:
     ref_sympy, ref_kind = _reference_before_error(state)
     reference = parse(ref_sympy)
     if reference is None:
-        return None
+        # Nothing checkable before the error (a word problem whose first line
+        # is wrong): compare with the diagnosis's own corrected line instead.
+        corrected = parse(state.diagnosis.corrected_step_sympy) if state.diagnosis else None
+        if corrected is None or not isinstance(corrected, sp.Equality):
+            return None
+        return follows(corrected, "equation", student, "equation")
 
     # Compare the text, not the parsed value: SymPy evaluates numbers while
     # parsing, so a correct numeric fix and the line before it are both "7/2".
@@ -137,10 +142,17 @@ def _last_item_text(text: str) -> str:
     return text[start:-1]
 
 
+def _solved_value(item):
+    """'h = 10*sqrt(3)' answers a numeric question with the value on the right."""
+    if isinstance(item, sp.Equality) and isinstance(item.lhs, sp.Symbol) and not item.rhs.free_symbols:
+        return item.rhs
+    return item
+
+
 def _numeric_final(final_text: str, final, student_text: str, student) -> Optional[bool]:
     """A numeric final answer counts only once it's simplified as far as the
     reference: '2(1/2) + 3 - 1/2' equals 7/2 but is still a step, not the answer."""
-    items = _items(student)
+    items = [_solved_value(item) for item in _items(student)]
     if len(items) > 1 and check_arithmetic(items) is False:
         return False
     if check_arithmetic([final, items[-1]]) is not True:

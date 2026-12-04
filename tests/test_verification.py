@@ -218,3 +218,34 @@ def test_comma_separated_roots_are_one_answer():
     for form in ["Eq(x, 0), Eq(x, 3)", "x=0, x=3", "[Eq(x, 0), Eq(x, 3)]"]:
         assert verify_progress(state, _assess(form)) == "final", form
     assert verify_progress(state, _assess("Eq(x, 0), Eq(x, 2)")) == "wrong"
+
+
+# --- word problem (heights and distances): first line wrong, question in words --
+
+def _tower_state():
+    from app.models import Diagnosis, Reference
+    lines = [
+        Line(index=1, written="tan 30° = 30/h", sympy="Eq(tan(pi/6), 30/h)", kind="equation", image_id="w1"),
+        Line(index=2, written="1/√3 = 30/h", sympy="Eq(1/sqrt(3), 30/h)", kind="equation", image_id="w1"),
+        Line(index=3, written="h = 30√3 m", sympy="Eq(h, 30*sqrt(3))", kind="equation", image_id="w1"),
+    ]
+    reference = Reference(final_answer="10√3 m", final_sympy="10*sqrt(3)", final_kind="arithmetic")
+    state = _state(lines, location_line=1, question_sympy=None, question_kind="reasoning", reference=reference)
+    state.diagnosis = Diagnosis(first_error_line=1, corrected_step="tan 30° = h/30",
+                                corrected_step_sympy="Eq(tan(pi/6), h/30)")
+    return state
+
+
+def test_word_problem_fix_is_checked_against_the_corrected_step():
+    state = _tower_state()
+    assert verify_fix(state, _assess("Eq(tan(pi/6), h/30)")) is True
+    assert verify_fix(state, _assess("Eq(1/sqrt(3), h/30)")) is True     # an equivalent rewrite
+    assert verify_fix(state, _assess("Eq(tan(pi/6), 30/h)")) is False    # still inverted
+
+
+def test_numeric_final_given_as_variable_equals_value():
+    from app.tutor.verification import verify_progress
+    state = _tower_state()
+    state.last_good_sympy, state.last_good_kind = "Eq(tan(pi/6), h/30)", "equation"
+    assert verify_progress(state, _assess("Eq(h, 10*sqrt(3))")) == "final"
+    assert verify_progress(state, _assess("Eq(h, 30*sqrt(3))")) != "final"
