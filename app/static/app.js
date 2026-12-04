@@ -810,6 +810,8 @@
     hideError();
     appendChatBubble("student", line === null ? "I'm not sure" : `I think it's line ${line}`);
     disableSpotButtons(true);
+    setHidden($("typing-indicator"), false);
+    $("chat-messages").scrollTop = $("chat-messages").scrollHeight;
 
     const retry = () => submitSpotGuess(line);
     try {
@@ -818,8 +820,10 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ session_id: state.sessionId, line }),
       });
+      setHidden($("typing-indicator"), true);
       onSpotSuccess(data, line);
     } catch (err) {
+      setHidden($("typing-indicator"), true);
       disableSpotButtons(false);
       showError(err.message, retry);
     }

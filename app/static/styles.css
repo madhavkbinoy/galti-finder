@@ -511,8 +511,8 @@ textarea:focus, select:focus, input:focus { outline: 2px solid var(--ink-blue); 
 .spot-line-btn.tried, .spot-line-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
-  text-decoration: line-through;
 }
+.spot-line-btn.tried { text-decoration: line-through; }
 .spot-line-btn.tried:hover, .spot-line-btn:disabled:hover { border-color: var(--paper-line); background: #fff; }
 
 /* done card */
