@@ -401,7 +401,6 @@
     state.workingPhotos = [makeEmptySlot()];
     $("question-text-input").value = "";
     $("student-question-input").value = "";
-    $("language-select").value = "English";
     setHidden($("upload-validation-error"), true);
     setMode("photo");
     renderQuestionPhotoSlot();
@@ -440,7 +439,7 @@
 
     const form = new FormData();
     form.append("question_mode", state.mode);
-    form.append("language", $("language-select").value);
+    form.append("language", "English");
     const studentQuestion = $("student-question-input").value.trim();
     if (studentQuestion) form.append("student_question", studentQuestion);
     if (state.mode === "typed") form.append("question_text", typedQuestion);
