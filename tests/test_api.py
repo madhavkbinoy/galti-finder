@@ -251,3 +251,7 @@ def test_student_who_cannot_factor_is_guided_to_the_end(client):
     teacher = client.get(f"/api/session/{session_id}/teacher").json()
     assert [h["label"] for h in teacher["history"] if h["role"] == "student"] == [
         "progress", "correct", "question", "confused", "progress", "correct"]
+
+
+def test_mode_endpoint_reports_fake_ai(client):
+    assert client.get("/api/mode").json() == {"fake_ai": False}

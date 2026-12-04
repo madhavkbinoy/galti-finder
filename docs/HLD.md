@@ -140,11 +140,11 @@ Rules:
 
 | Module | Responsibility | In → Out | AI? |
 |---|---|---|---|
-| `ladder.py` | Five levels: **0 Point → 1 Why → 2 Parallel problem → 3 What → 4 Fix the step**. Each has a move type (Probing / Focus / Telling) and reply instructions. Only level 4 may show the corrected line. No level reveals the final answer. | constants | No |
-| `assessor.py` | **Call A.** Labels the student's message: `correct` / `incorrect` / `confused` / `question` / `off_topic` / `wants_answer`. Extracts any maths as SymPy. | message + summary → `Assessment` | Gemini (small) |
-| `state_machine.py` | 1. A SymPy verdict on the student's maths overrides the AI label.<br>2. Transitions:<br>• correct → next phase<br>• incorrect or confused → level +1 (simpler language when confused)<br>• question → answer it, same level<br>• off-topic → redirect<br>• wants answer → kind refusal, offer level 4 for the broken step only<br>3. Phases: `awaiting_confirm → fix_line → finish → done`. | `Assessment` + state → new state + `Directive` | No |
-| `responder.py` | **Call B.** One JSON response with a hidden plan (error type → strategy → intention) and the reply. Context: compact state summary, working image(s), plus the question image if it has a diagram. Reply rules: at most 2–3 sentences, one question, quote the student's own line, chosen language (reasoning stays in English), open by naming what was right. | `Directive` + summary + images → `TutorReply` | Gemini |
-| `leak_guard.py` | Checks the reply for any form of the final answer, and for the corrected step at levels below 4. On a hit, regenerates once, then falls back to a safe generic nudge. | reply + state → pass/fail | No |
+| `ladder.py` | Five levels: **0 Point → 1 Why → 2 Parallel example → 3 What → 4 Fix the step**, each with a move type (Probing / Focus / Telling). Two sets of instructions: `LEVELS` for fixing the broken line, `FINISH_LEVELS` for each next step afterwards. Parallel examples use a different letter and numbers. Level 4 shows only the corrected line (or one next step). No level reveals the final answer. | constants | No |
+| `assessor.py` | **Call A.** Labels the student's message: `correct` (produced the goal itself) / `progress` (answered a hint question or wrote a valid step, but not the goal) / `incorrect` / `confused` / `question` / `off_topic` / `wants_answer`. Extracts any maths as SymPy. | message + summary → `Assessment` | Gemini (small) |
+| `state_machine.py` | 1. A SymPy verdict on the student's maths overrides the AI label.<br>2. **Stage changes need SymPy when the maths is checkable:** `fix_line → finish` only when SymPy confirms the rewritten line; `finish → done` only when SymPy confirms the final answer. An unverified "correct" counts as `progress`.<br>3. Transitions in both stages:<br>• progress → same level, nudge towards the goal<br>• incorrect or confused → level +1 (simpler language when confused)<br>• question → answer it, same level<br>• off-topic → redirect<br>• wants answer → kind refusal, level +1<br>4. Entering `finish` resets the level to 0. Phases: `awaiting_confirm → fix_line → finish → done` (or `explain → done` for correct work). | `Assessment` + state → new state + `Directive` | No |
+| `responder.py` | **Call B.** One JSON response with a hidden plan (error type → strategy → intention) and the reply. Context: compact state summary, the private reference solution, the student's last verified line, working image(s), plus the question image if it has a diagram. Reply rules: at most 3 sentences, one question, quote the student's own line, values in words ("when x is zero") rather than `x = 0`, chosen language. The takeaway rule is only passed in once the problem is solved; for correct work the tutor is told there is no mistake. | `Directive` + summary + images → `TutorReply` | Gemini |
+| `leak_guard.py` | Checks the reply for any form of the final answer, and for the corrected step at levels below 4, ignoring anything the student already wrote themselves. On a hit, regenerates up to twice, then falls back to a safe nudge matched to the hint level. | reply + state → pass/fail | No |
 
 ## 6. Data shapes (`models.py`)
 
@@ -167,7 +167,8 @@ Diagnosis     { first_error_line (-1 = none), error_description,
 ErrorLocation { line, image_id, box_2d?, source: agree|sympy|ai,
                 confident, mode: tutor|ask_to_explain|no_error }
 
-Assessment    { label, student_math_sympy?, note }
+Assessment    { label: correct|progress|incorrect|confused|question|off_topic|wants_answer,
+                student_math_sympy?, student_math_kind, note }
 Directive     { level, phase, situation, allow_corrected_step }
 TutorReply    { plan{error_type, strategy, intention}, message }
 
@@ -175,6 +176,7 @@ SessionState  {
   id, language, images[TaggedImage], student_question?,
   transcript, reference, diagnosis, location,
   phase, ladder_level (0..4), stuck_count,
+  last_good_sympy?, last_good_kind, last_good_text?   # the student's latest verified line
   history[{role, text, label?, level?}],
   llm_calls, calls[{stage, task, model, seconds, cached, fallbacks}]
 }
@@ -303,6 +305,12 @@ Each task starts on a different model so quotas drain in parallel. Overrides: `G
 | Leak guard on answer strings | **Ignores answers the student already wrote** | A partly correct student answer (x = 3 of x = 0, 3) was triggering false leaks |
 | Parallel examples | **Must use a different letter and numbers** | Examples reusing x collided with the answer and were blocked |
 | FERMAT eval subset | Not done | Quota; evaluated on own photos + synthetic pages instead |
+| Session ends when the AI says "correct" | **SymPy must confirm the fix and the final answer**; new `progress` label | Live test: answering "yes" to a hint question skipped the fix, and a valid middle step ended the session early |
+| "Finish the problem" was a single nudge | **A full hint ladder for each next step** (`FINISH_LEVELS`) | A student who couldn't factor after fixing the line was left stuck |
+| Numeric lines compared as parsed values | **Compared by text and value; bare guesses don't count** | SymPy evaluates numbers while parsing, which hid real fixes, and "is the answer 7/2?" was confirmed as a fix |
+| Takeaway available in every reply | **Only passed to the model once solved** | The model stated the rule before the student had finished |
+| — | **Values written in words** in hints | "x = 0" is half the answer, so hints mentioning it were blocked |
+| — | **Demo-mode banner** (`/api/mode`) | Fake mode looked like the app misreading the photo |
 
 ## Appendix A: Who does what
 

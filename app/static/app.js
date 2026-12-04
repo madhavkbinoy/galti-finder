@@ -1045,4 +1045,11 @@
 
   resetUploadForm();
   showScreen("upload");
+
+  fetch("/api/mode")
+    .then((res) => (res.ok ? res.json() : null))
+    .then((mode) => {
+      if (mode && mode.fake_ai) setHidden($("demo-banner"), false);
+    })
+    .catch(() => {});
 })();

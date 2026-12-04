@@ -28,7 +28,8 @@ app = FastAPI(title="Galti Finder")
 # GALTI_FAKE_LLM=1 swaps every real Gemini call for a canned, deterministic
 # response (app/devtools/fake_llm.py) so the frontend can be built and clicked
 # through at ZERO quota. This never runs unless that env var is explicitly set.
-if os.environ.get("GALTI_FAKE_LLM") == "1":
+FAKE_AI = os.environ.get("GALTI_FAKE_LLM") == "1"
+if FAKE_AI:
     from .devtools.fake_llm import install_fake_llm
 
     install_fake_llm()
@@ -164,6 +165,12 @@ async def api_turn(body: TurnRequest):
         "done": state.phase == "done",
         "takeaway": state.diagnosis.takeaway if state.phase == "done" and state.diagnosis else None,
     }
+
+
+@app.get("/api/mode")
+async def api_mode():
+    """Lets the page warn when it's showing canned sample data instead of reading photos."""
+    return {"fake_ai": FAKE_AI}
 
 
 @app.get("/api/session/{session_id}/teacher")

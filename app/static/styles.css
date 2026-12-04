@@ -477,6 +477,7 @@ textarea:focus, select:focus, input:focus { outline: 2px solid var(--ink-blue); 
   z-index: 15;
 }
 .banner-error { background: var(--red-soft); color: var(--red); border-bottom: 1px solid rgba(194, 52, 47, 0.25); }
+.banner-demo { background: #fff4d6; color: #7a5300; border-bottom: 1px solid rgba(122, 83, 0, 0.25); }
 .banner-text { font-weight: 600; }
 .banner-actions { display: flex; align-items: center; gap: 0.5rem; flex-shrink: 0; }
 .banner-dismiss {
