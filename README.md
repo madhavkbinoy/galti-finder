@@ -7,6 +7,9 @@ An AI maths tutor for Class 10 students. A student uploads a photo of a question
 > 🎥 **Demo video (≤ 5 min):** [watch on Google Drive](https://drive.google.com/drive/folders/1BZSB1CXJLKF4E3F7xlsr6GcR-BMYmQ8Q?usp=sharing)
 > It shows two students on the same real handwritten question: one who gets it after a single nudge, and one who stays confused, asks for the answer, and is guided there step by step.
 
+### Approach in brief
+**Gemini reads and talks; plain code checks the maths and controls the teaching.** Gemini copies each handwritten line exactly (mistakes included), and the student confirms what it read. Two independent judges then look for the first broken line: **SymPy** checks that every line follows from the one before, and Gemini compares the attempt against a reference solution it worked out without seeing the student's work. Before revealing the line, the tutor asks the student to **find it themselves**; then a code-controlled hint ladder (Point → Why → Example → What → Fix) gives only as much help as they need, SymPy verifies every fix, and a code filter blocks any reply that would reveal the answer. It all runs on Gemini's free tier, with automatic fallback between models.
+
 ---
 
 ## Why this isn't a regular AI tutor
