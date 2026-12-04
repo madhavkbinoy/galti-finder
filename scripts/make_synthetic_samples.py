@@ -32,6 +32,23 @@ SAMPLES = {
         "working": [["Adding the two equations,", "3x = 4"],
                     ["x = 4/3", "y = 5 − 2(4/3) = 7/3"]],
     },
+    # separate question photo; arithmetic slip in the last multiplication
+    "area_arithmetic": {
+        "question": ["Find the area of a circle of radius 7 cm", "(use π = 22/7)."],
+        "working": [["Area = πr²", "= 22/7 × 7 × 7", "= 22 × 14", "= 308 cm²"]],
+    },
+    # question copied at the top of the page; fully correct
+    "ap_correct": {
+        "question": None,
+        "working": [["Q. Find the 10th term of the AP 2, 7, 12, ...", "",
+                     "a = 2, d = 5", "a(10) = a + 9d", "= 2 + 9 × 5", "= 47"]],
+    },
+    # separate question photo, figure described in text only; ratio inverted
+    "heights_ratio": {
+        "question": ["A tower stands vertically on the ground. From a point", "30 m from the foot of the tower,",
+                     "the angle of elevation of the top is 30°.", "Find the height of the tower."],
+        "working": [["tan 30° = 30/h", "1/√3 = 30/h", "h = 30√3 m"]],
+    },
 }
 
 

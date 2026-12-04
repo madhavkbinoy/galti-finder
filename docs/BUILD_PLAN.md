@@ -1,0 +1,403 @@
+# Build Plan: Phases 2–4
+
+This is the execution spec for the remaining build. `docs/HLD.md` is the design; this file is the exact work order. Each phase is implemented by an agent and reviewed before the next phase starts.
+
+## Ground rules (all phases)
+
+1. **Python 3.9.** No `X | Y` type unions, no `match`, no `list[int]` generics at runtime. Use `typing.Optional`, `List`, `Dict`, `Tuple`, `Literal`.
+2. **Match the existing code style** in `app/` (phase 1): short module docstring explaining *why*, small functions, comments only where something is non-obvious, Pydantic models in `app/models.py`.
+3. **Only `app/llm/client.py` talks to Gemini.** Every AI call goes through `generate_json(task, variables, images=None, light=False)`. Prompts live in `app/llm/prompts/<task>.txt` and use `$placeholders` (string.Template). Literal `$` in a prompt must be written `$$`.
+4. **No-AI modules stay pure:** `verify/`, `pipeline/locator.py`, `tutor/ladder.py`, `tutor/state_machine.py`, `tutor/leak_guard.py` must not import `app.llm`. Each gets pytest unit tests.
+5. **Never print, log, or commit `.env` or the API key. Do not run `git commit`.** Do not modify `.gitignore`, `.env`, `.env.example` unless the phase says so.
+6. **Rate limits:** the Gemini free tier is slow (~15–20 s per image call) and rate-limited. Run live tests sequentially, never in parallel loops. Use `-W ignore -u` with python to keep output readable.
+7. Run everything with the venv: `.venv/bin/python`, `.venv/bin/python -m pytest -q tests`.
+8. Existing tests (`tests/test_sympy_checker.py`) must keep passing.
+9. Student-facing text must never contain the final answer. This is the core product rule.
+
+### Existing phase-1 API (do not break)
+
+- `app/config.py` → `settings.model`, `settings.light_model`, `settings.max_working_pages`, …
+- `app/models.py` → `LineKind`, `QuestionMode`, `TaggedImage`, `Line`, `Transcript`
+- `app/image_prep.py` → `prepare_images(question_photo, working_photos) -> List[TaggedImage]`, `ImageError`
+- `app/llm/client.py` → `generate_json(...)`, `LLMError`
+- `app/pipeline/transcriber.py` → `transcribe(images, mode, typed_question=None) -> Transcript`, `TranscriptionError`
+- `app/verify/sympy_checker.py` → `parse(text)`, `follows(prev, prev_kind, cur, cur_kind)`, `check_lines(question_spec, line_specs)`, `check_arithmetic(obj)`, `is_solved_form(obj)`
+- `scripts/try_transcribe.py`, `scripts/make_synthetic_samples.py`, `samples/synthetic/*`
+
+---
+
+## Phase 2: Finding the error
+
+### 2.1 `app/models.py`: add
+
+```python
+UnderstandingType = Literal["careless", "misinterpret", "right_idea", "imprecise", "guess", "none"]
+
+class Reference(BaseModel):
+    steps: List[str]                     # numbered reference solution, plain text
+    final_answer: str                    # human-readable, e.g. "x = 1/2, x = 3"
+    final_sympy: Optional[str] = None    # SymPy syntax, same conventions as transcribe.txt
+    final_kind: LineKind = "equation"
+    answer_forms: List[str] = []         # short strings the leak guard searches for
+
+class Diagnosis(BaseModel):
+    first_error_line: int                # 1-based line index, or -1 when no error
+    error_description: str = ""          # one line, about the student's step (never the final answer)
+    correct_so_far: str = ""             # what the student did right before the error
+    understanding_type: UnderstandingType = "none"
+    confidence: Literal["high", "medium", "low"] = "medium"
+    corrected_step: Optional[str] = None # PRIVATE: what the broken line should be; only shown at ladder level 4
+    corrected_step_sympy: Optional[str] = None
+    takeaway: str = ""                   # one-sentence rule to remember, shown at the end
+
+class ErrorLocation(BaseModel):
+    line: Optional[int] = None           # None when there is no error
+    image_id: Optional[str] = None
+    box_2d: Optional[List[int]] = None
+    source: Literal["agree", "sympy", "ai", "none"] = "none"
+    confident: bool = False
+    mode: Literal["tutor", "ask_to_explain", "no_error"] = "no_error"
+
+class Analysis(BaseModel):
+    transcript: Transcript               # with sympy_ok filled in on each line
+    reference: Reference
+    diagnosis: Diagnosis
+    location: ErrorLocation
+```
+
+### 2.2 `app/llm/prompts/solve.txt` + `app/pipeline/solver.py`
+
+**Prompt variables:** `$question`, `$diagram_note` (either "A figure is attached as an image: <description>" or "There is no figure.").
+
+**Prompt content requirements:**
+- Role: an expert Class 10 (CBSE) maths teacher solving the question from scratch, the way a model answer in a CBSE marking scheme would. Use standard Class 10 methods (e.g. factorisation if asked, not the quadratic formula).
+- Solve step by step; double-check arithmetic.
+- Output JSON exactly:
+  `{"steps": ["...", ...], "final_answer": "...", "final_sympy": "... or null", "final_kind": "equation|system|expression|arithmetic|reasoning", "answer_forms": ["..."]}`
+- SymPy conventions identical to transcribe.txt (Eq, explicit `*`, `**`, lists for alternatives/systems, degrees→radians).
+- `answer_forms`: 2–8 short strings a tutor message might contain if it leaked the answer, written without spaces where natural: e.g. `["x=1/2", "x=0.5", "x=3", "1/2and3"]`. Include the variable name for equations. For a pure numeric answer include the number with units variants (`"154cm2"`, `"154"`). For proofs, use `[]`.
+
+**`solve(transcript: Transcript, images: List[TaggedImage]) -> Reference`**
+- Attach the question image when `transcript.has_diagram`: image `q` in photo mode, `w1` in same_page mode, none in typed mode.
+- Validate/coerce the JSON into `Reference` (unknown `final_kind` → `"reasoning"`; missing lists → `[]`).
+- **Must not receive the student's lines** (blind solve; see HLD).
+
+### 2.3 `app/llm/prompts/diagnose.txt` + `app/pipeline/diagnoser.py`
+
+**Prompt variables:** `$question`, `$diagram_note`, `$reference` (numbered reference steps + final answer), `$lines` (numbered student lines: `3. 2x(x - 3) + 1(x - 3) = 0`), `$resympy_indices` (comma-separated line indices whose SymPy must be regenerated, or "none"), `$question_resympy` ("yes"/"no").
+
+**Prompt content requirements (from the research; keep these explicit):**
+- Review the student's lines **in order, one by one**, comparing against the reference *method-independently*: a different valid method is fine; skipping an obvious step is fine.
+- A line is wrong if it is mathematically invalid, does not follow from the previous lines, misreads the question, uses a wrong formula, or contains a calculation slip.
+- **Do not assume the work is correct** (vision models are biased to believe student work), **and do not invent errors** in correct work. Return `-1` if every line is correct.
+- Return only the **earliest** wrong line.
+- `error_description`: one sentence, specific (e.g. "When taking −1 out of −x + 3, wrote +1(x − 3), so the sign of the second bracket's factor is wrong"), never mentions the final answer.
+- `correct_so_far`: one short sentence praising specific correct work before the error (or the approach if the error is on line 1).
+- `understanding_type`: careless (a slip they'd likely catch), misinterpret (misread the question), right_idea (right method, flawed execution), imprecise (sloppy notation/incomplete), guess (no real method), none (no error).
+- `corrected_step`: what the broken line should have been, in the student's own notation and method. `corrected_step_sympy` likewise.
+- `takeaway`: one sentence, a general rule (e.g. "Taking −1 out of a bracket flips the sign of every term inside.").
+- `resympy`: for each index in `$resympy_indices`, `{"index": n, "sympy": "...", "kind": "..."}` following transcribe.txt rules; and if `$question_resympy` is yes, `question_sympy` + `question_kind`.
+- Output JSON exactly:
+  `{"first_error_line": 2, "error_description": "...", "correct_so_far": "...", "understanding_type": "...", "confidence": "high|medium|low", "corrected_step": "...", "corrected_step_sympy": "...", "takeaway": "...", "resympy": [...], "question_sympy": null, "question_kind": null}`
+
+**`diagnose(transcript, reference, images, edited_indices: Set[int] = set(), question_edited: bool = False) -> Tuple[Diagnosis, Transcript]`**
+- Text-only call (no images), except attach the question figure image when `has_diagram`, as in solve.
+- Apply `resympy` results to a **copy** of the transcript (update `sympy`/`kind` of edited lines; `question_sympy`/`question_kind` if requested). Kinds validated as in transcriber. Return `(Diagnosis, updated_transcript)`.
+- Coerce `first_error_line`: if not an int in `1..len(lines)` → `-1`. Unknown enums → defaults.
+
+### 2.4 `app/pipeline/locator.py` (pure)
+
+`locate(transcript: Transcript, statuses: List[Optional[bool]], diagnosis: Diagnosis) -> ErrorLocation`
+
+Let `sympy_idx` = 1-based index of the first `False` in statuses (or None). Let `ai_idx` = `diagnosis.first_error_line` if ≥ 1 else None. `status(i)` = `statuses[i-1]`.
+
+| # | Condition | Result |
+|---|---|---|
+| 1 | `sympy_idx is None and ai_idx is None` | `mode="no_error"`, `source="none"`, `line=None`, `confident = diagnosis.confidence != "low"` |
+| 2 | `sympy_idx == ai_idx` | line = that, `source="agree"`, `confident=True`, `mode="tutor"` |
+| 3 | `sympy_idx` set, `ai_idx` set, `ai_idx < sympy_idx`, `status(ai_idx) is not True` | AI found an earlier error on a line SymPy couldn't check: line = `ai_idx`, `source="ai"`, `confident = diagnosis.confidence == "high"`, `mode = "tutor" if confident else "ask_to_explain"` |
+| 4 | `sympy_idx` set, `ai_idx` set, otherwise (AI later, or AI earlier on a SymPy-verified line) | line = `sympy_idx`, `source="sympy"`, `confident=True`, `mode="tutor"` |
+| 5 | `sympy_idx` set, `ai_idx is None` (AI says no error) | Conflict: line = `sympy_idx`, `source="sympy"`, `confident=False`, `mode="ask_to_explain"` |
+| 6 | `sympy_idx is None`, `ai_idx` set, `status(ai_idx) is True` | AI flags a line SymPy verified: line = `ai_idx`, `source="ai"`, `confident=False`, `mode="ask_to_explain"` |
+| 7 | `sympy_idx is None`, `ai_idx` set, status None | line = `ai_idx`, `source="ai"`, `confident = diagnosis.confidence == "high"`, `mode = "tutor" if confident else "ask_to_explain"` |
+
+Copy `image_id` and `box_2d` from the chosen line.
+
+**Tests:** `tests/test_locator.py`, one test per row (7+ tests), with hand-built `Transcript`/`Diagnosis`.
+
+### 2.5 `app/pipeline/analyse.py`
+
+```python
+def run_checks(transcript) -> Tuple[List[Optional[bool]], Transcript]   # check_lines + fill sympy_ok on a copy
+def analyse(transcript, images, reference: Optional[Reference] = None,
+            edited_indices: Set[int] = set(), question_edited: bool = False) -> Analysis
+```
+`analyse` order: reference = given or `solve(...)` (re-solve if `question_edited`) → `diagnose(...)` (which may update SymPy of edited lines) → `run_checks` on the **updated** transcript → `locate` → `Analysis`.
+
+### 2.6 More synthetic samples
+
+Extend `scripts/make_synthetic_samples.py` with:
+- `area_arithmetic` (photo mode): "Find the area of a circle of radius 7 cm (use π = 22/7)." Working: `Area = πr²`, `= 22/7 × 7 × 7`, `= 22 × 14`, `= 308 cm²`. The slip is at line 3 (should be 22 × 7 = 154). Make line 2 and 3 `arithmetic`-style lines.
+- `ap_correct` (same_page mode): "Q. Find the 10th term of the AP 2, 7, 12, ..." working: `a = 2, d = 5`, `a₁₀ = a + 9d`, `= 2 + 9 × 5`, `= 47`. **Fully correct** (expected −1).
+- `heights_ratio` (photo mode, question has a described figure in text only): "A tower stands vertically on the ground. From a point 30 m from the foot of the tower, the angle of elevation of the top is 30°. Find the height of the tower." Working: `tan 30° = 30/h`, `1/√3 = 30/h`, `h = 30√3 m`. Error at line 1 (ratio inverted: should be h/30).
+Regenerate all samples.
+
+### 2.7 `scripts/try_analyse.py`
+
+Same CLI as `try_transcribe.py`. Runs transcribe → analyse, prints the transcript with ✓/✗/? per line, the reference final answer, the diagnosis fields, the location, and timings per stage. Draws only the chosen error line's box in red (thicker), others light grey, into `out/`.
+
+### 2.8 `eval/cases.json` + `eval/run_eval.py`
+
+`cases.json`: a list of
+```json
+{"id": "quadratic", "mode": "photo", "question_image": "samples/synthetic/quadratic_question.jpg",
+ "typed_question": null, "working_images": ["samples/synthetic/quadratic_w1.jpg"],
+ "expected_line": 2, "expected_error": "sign of -1 when taking common factor", "source": "synthetic"}
+```
+Seed it with all 6 synthetic samples (expected lines: quadratic 2, identity_same_page 2, linear_two_pages 2 (typed mode, typed text "Solve the pair of equations: 2x + y = 5 and x - y = 1"), area_arithmetic 3, ap_correct −1, heights_ratio 1).
+
+`run_eval.py [--only ID ...] [--sleep 5]`: for each case runs transcribe → analyse, sleeping between cases; catches per-case exceptions (records them, continues). Prints a table and writes `eval/results.md` with: per-case row (id, expected, predicted line, location mode/source, SymPy-flagged line, AI line, seconds, ✓/✗) and summary metrics: exact-line accuracy over all cases, accuracy on error cases, false-alarm rate on −1 cases, SymPy–AI agreement rate (cases where both gave a verdict), mean seconds per case.
+
+### Phase 2 acceptance
+
+1. `pytest -q tests` passes (old + new).
+2. `try_analyse.py` on `quadratic` (photo), `identity_same_page` (same_page) and the typed two-page linear case each report the correct line with `mode="tutor"`.
+3. `run_eval.py` completes on all 6 cases and writes `eval/results.md`. Target ≥ 5/6 correct; report honestly whatever the result is, and explain each miss.
+
+---
+
+## Phase 3: Tutor loop + API
+
+### 3.1 `app/models.py`: add
+
+```python
+Label = Literal["correct", "incorrect", "confused", "question", "off_topic", "wants_answer"]
+Phase = Literal["awaiting_confirm", "fix_line", "finish", "explain", "done"]
+Language = Literal["English", "Hindi", "Hinglish"]
+
+class Assessment(BaseModel):
+    label: Label
+    student_math_sympy: Optional[str] = None
+    student_math_kind: LineKind = "reasoning"
+    note: str = ""
+
+class Directive(BaseModel):
+    level: int
+    phase: Phase
+    situation: str                 # key into SITUATIONS (state_machine.py)
+    allow_corrected_step: bool = False
+
+class Plan(BaseModel):
+    error_type: str = ""
+    strategy: str = ""
+    intention: str = ""
+
+class HistoryItem(BaseModel):
+    role: Literal["tutor", "student"]
+    text: str
+    label: Optional[str] = None
+    level: Optional[int] = None
+    verified: Optional[bool] = None
+    plan: Optional[Plan] = None
+
+class SessionState(BaseModel):
+    id: str
+    language: Language = "English"
+    mode: QuestionMode
+    images: List[TaggedImage]
+    student_question: Optional[str] = None
+    transcript: Transcript
+    reference: Optional[Reference] = None
+    diagnosis: Optional[Diagnosis] = None
+    location: Optional[ErrorLocation] = None
+    phase: Phase = "awaiting_confirm"
+    ladder_level: int = 0
+    stuck_count: int = 0
+    history: List[HistoryItem] = []
+    llm_calls: int = 0
+```
+
+### 3.2 `app/tutor/ladder.py` (pure)
+
+`Level` dataclass `(level, name, move, instruction)`; `LEVELS` (index = level); `MAX_LEVEL = 4`.
+
+| Level | Name | Move | Instruction to the responder |
+|---|---|---|---|
+| 0 | Point | Probing | Point at line {n} (it is circled on their page). Ask them to compare it with the line before, or to check it by reversing the step (e.g. multiply the bracket back out). Do not say what the mistake is. |
+| 1 | Why | Focus | Ask ONE question about the specific rule or concept involved in line {n}, so that answering it reveals the mistake. Do not state the rule. |
+| 2 | Parallel example | Probing | Show a tiny worked example of the SAME concept with different, simpler numbers (not from their question), then ask them to do the same to their line {n}. |
+| 3 | What | Focus | Tell them exactly which operation to perform on line {n-1} to get a correct line {n} (e.g. "take −1 out of −x + 3"), but not the resulting line. |
+| 4 | Fix the step | Telling | Show the corrected line {n} (given below), explain in one sentence why it is correct, then ask them to carry on to the end themselves. |
+
+### 3.3 `app/tutor/state_machine.py` (pure)
+
+`SITUATIONS: Dict[str, str]`: instruction text per situation key:
+- `opening`: first message. Start by naming what they did right (correct_so_far), then apply the current level.
+- `ask_to_explain`: first message when the location is uncertain. Praise briefly, then ask them to explain how they got from line {n-1} to line {n}. Do not claim there is an error.
+- `no_error`: first message when everything is correct. Praise specifically, then ask them to explain the key step in their own words.
+- `still_wrong`: their attempt is still not right. Say so kindly without discouraging, then apply the (now higher) level.
+- `confused`: they say they don't understand. Reassure, use simpler words, apply the (now higher) level.
+- `answer_question`: they asked a question. Answer it briefly (without giving the answer or the corrected line unless allowed), then return to line {n}.
+- `redirect`: off-topic. Gently bring them back to line {n}.
+- `wants_answer`: they asked for the answer. Kindly refuse to give the final answer; explain they're close; apply the current level.
+- `fixed`: they fixed line {n}. Confirm briefly and specifically, then ask them to finish the problem from their corrected line on their own.
+- `finish_wrong`: in the finishing phase their answer is not right yet. Encourage them to recheck their steps after the corrected line. Do not reveal the answer.
+- `solved`: they reached the correct final answer. Celebrate briefly, then state the takeaway as "Remember: ...". No question.
+- `explained`: after a no_error explanation. Thank them and confirm their understanding. No question.
+
+`start(location) -> Tuple[Phase, int, Directive]`:
+- `no_error` → phase `explain`, level 0, situation `no_error`
+- `ask_to_explain` → phase `fix_line`, level 0, situation `ask_to_explain`
+- `tutor` → phase `fix_line`, level 0, situation `opening`
+
+`next_turn(phase, level, stuck_count, assessment, verified: Optional[bool]) -> Tuple[Phase, int, int, Directive]` returns `(new_phase, new_level, new_stuck, directive)`:
+- **Verified overrides the label:** if `verified is True` → treat as `correct`; if `verified is False` and label in (`correct`, `incorrect`) → treat as `incorrect`.
+- Phase `fix_line`:
+  - correct → phase `finish`, situation `fixed`
+  - incorrect → level+1 (cap MAX), stuck+1, `still_wrong`
+  - confused → level+1 (cap), stuck+1, `confused`
+  - question → same level, `answer_question`
+  - off_topic → same level, `redirect`
+  - wants_answer → level+1 (cap), `wants_answer`
+- Phase `finish`:
+  - correct (final verified, or labelled correct when verification is None) → phase `done`, `solved`
+  - incorrect/confused → same level, stuck+1, `finish_wrong`
+  - question → `answer_question`; off_topic → `redirect`; wants_answer → `wants_answer`
+- Phase `explain`: any label → phase `done`, `explained`
+- Phase `done`: situation `solved` (or `explained`), no change.
+- `allow_corrected_step = (new_level == MAX_LEVEL)` in `fix_line`; `True` in `finish`/`done` (the corrected line is already known by then).
+
+**Tests:** `tests/test_state_machine.py` covering every transition above, the cap at 4, verified overriding labels both ways, and `allow_corrected_step`.
+
+### 3.4 `app/llm/prompts/assess.txt` + `app/tutor/assessor.py`
+
+Light model (`light=True`), text only. Variables: `$question`, `$error_line` (`"line 2: 2x(x - 3) + 1(x - 3) = 0"`), `$error_description`, `$goal` (fix_line: "rewrite line N correctly"; finish: "reach the correct final answer"; explain: "explain their working"), `$last_tutor`, `$student`.
+Labels defined precisely in the prompt; the student may write Hindi/Hinglish. If the student's message contains a maths line, return it in SymPy syntax (transcribe.txt conventions) with its kind; else null/"reasoning".
+Output: `{"label": "...", "student_math_sympy": "... or null", "student_math_kind": "...", "note": "short phrase on what they think"}`.
+`assess(state, message) -> Assessment` (coerce unknown labels → `confused`).
+
+### 3.5 Verification helpers: add to `app/tutor/verification.py` (pure, uses sympy_checker)
+
+- `verify_fix(state, assessment) -> Optional[bool]`: reference = the last line **before** the error line that has SymPy and kind not in (arithmetic, reasoning); if none, the question SymPy/kind. Student = parsed `student_math_sympy`. If either is None → None. If the student's line is structurally identical to the reference line (`sympy.srepr` equal) → None (they just copied the previous line). Else `follows(reference, ref_kind, student, student_kind)`. If the error line is an `arithmetic` line, use `check_arithmetic(student)` instead.
+- `verify_final(state, assessment) -> Optional[bool]`: needs `reference.final_sympy`. If the student's maths is in solved form (`is_solved_form`) → equivalence with the reference final via `follows(final, final_kind, student, student_kind)`; for arithmetic finals compare numerically via `check_arithmetic([final, student])`. Not in solved form → None.
+
+**Tests** in `tests/test_verification.py` (hand-built state objects).
+
+### 3.6 `app/llm/prompts/reply.txt` + `app/tutor/responder.py`
+
+Main model. Images: the working images, plus the question image if `has_diagram`.
+Variables: `$language`, `$question`, `$lines` (numbered, with ✓/✗/? from sympy_ok), `$error_line_no`, `$error_line`, `$error_description`, `$correct_so_far`, `$corrected_step` (the real corrected step if `allow_corrected_step`, else the literal text "(hidden: you must not reveal it)"), `$takeaway`, `$level_name`, `$level_instruction` (with {n} and {n-1} substituted), `$situation_instruction`, `$history` (last 6 turns, `Tutor: ...` / `Student: ...`), `$student_message` (or "(none: this is your opening message)"), `$student_question` (initial "what's confusing you?" text or "none"), `$extra` (empty, or the leak-guard retry note).
+Prompt rules (write them explicitly):
+- Plan first: fill `plan.error_type`, `plan.strategy` (one of: explain a concept, ask a question, provide a hint, provide a worked example, provide a minor correction, provide a similar problem, simplify the question, affirm, encourage), `plan.intention` (e.g. hint at the mistake, correct the mistake, diagnose, support thinking, signal solved).
+- Message: at most 3 short sentences (≤ 60 words), warm and specific, refer to "line N" and quote their own working, end with exactly one question unless the situation says no question.
+- Never state the final answer. Never do steps after line N. Never show the corrected line unless it is given (not hidden).
+- Write the message in $language: English; Hindi in Devanagari script; Hinglish = Hindi in Roman script mixed with English, as Indian students text. Keep maths notation standard. Wrap maths in `$...$` (rendered by KaTeX).
+- Output: `{"plan": {"error_type": "...", "strategy": "...", "intention": "..."}, "message": "..."}`.
+
+`respond(state, directive, student_message: Optional[str], extra: str = "") -> TutorReply`.
+
+### 3.7 `app/tutor/leak_guard.py` (pure)
+
+- `normalise(text)`: lowercase; replace `−` (U+2212) with `-`, `×` with `*`, `÷` with `/`; strip `$`, spaces, backslashes, and `{}`.
+- `find_leak(message, reference, diagnosis, allow_corrected_step, phase) -> Optional[str]`: returns the leaked string or None. Skip entirely when phase is `done` or the directive situation is `solved`/`explained`. For each `answer_form`: normalise; skip forms with ≤ 2 characters that are pure digits (too many false hits like "line 3"); otherwise substring match. If not `allow_corrected_step` and `diagnosis.corrected_step` normalises to ≥ 5 chars, substring match on it too.
+- `FALLBACK: Dict[Language, str]`: a safe generic nudge per language with `{n}` placeholder, e.g. English "Take another careful look at line {n}. What changes between line {n-1} and line {n}?"
+
+**Tests:** `tests/test_leak_guard.py` (leak detected, short-digit skip, corrected step only when not allowed, unicode minus, phase done skip).
+
+### 3.8 `app/session/store.py`
+
+In-memory `Dict[str, SessionState]` guarded by `threading.Lock`; `create(state)`, `get(id) -> Optional[SessionState]`, `save(state)`. Also a separate in-memory dict of background solve futures: `set_solve_future(id, future)`, `pop_solve_future(id)`.
+
+### 3.9 `app/service.py`: orchestration (keeps main.py thin)
+
+A module-level `ThreadPoolExecutor(max_workers=4)`.
+- `upload(question_mode, language, question_photo, question_text, working_photos, student_question) -> SessionState`: `prepare_images` → `transcribe` (llm_calls += 1) → create session (phase `awaiting_confirm`) → **submit `solve(transcript, images)` to the executor** and store the future (llm_calls += 1).
+- `confirm(session_id, question_text, edited_lines: Dict[int, str]) -> SessionState`: apply edits (an edit = written text differs after strip) to the transcript; `question_edited` if the question text changed. Reference = future result unless `question_edited` (then None, so `analyse` re-solves; llm_calls += 1). On a future exception, also fall back to re-solving. `analyse(...)` (llm_calls += 1 for diagnose). Store reference/diagnosis/location/transcript; `start(location)` → phase, level; `respond(...)` opening (llm_calls += 1) → leak guard (see turn) → append tutor HistoryItem.
+- `turn(session_id, message) -> Tuple[SessionState, HistoryItem]`: reject if phase is `awaiting_confirm`. If `done`, return a short closing message without AI calls. Else: append student item; `assess` (+1); verified = `verify_fix` in fix_line / `verify_final` in finish / None otherwise; `next_turn`; store label/verified on the student item; `respond` (+1); `find_leak` → if leaked, `respond` again with `extra` = "Your previous draft revealed '<leak>'. Rewrite it without revealing that." (+1); if still leaking, use the language `FALLBACK`. Append the tutor item with level and plan. Save state.
+- `teacher_view(session_id) -> dict`: see API.
+
+### 3.10 `app/main.py`: FastAPI routes
+
+- `POST /api/upload`: multipart form: `question_mode` (photo|same_page|typed), `language` (English|Hindi|Hinglish, default English), `student_question` (optional), `question_text` (optional), `question_photo` (optional file), `working_photos` (1–3 files). Response:
+  ```json
+  {"session_id": "...",
+   "question": {"text": "...", "source": "photo", "has_diagram": false},
+   "images": [{"id": "q", "role": "question", "page": null, "width": 1200, "height": 300, "url": "data:image/jpeg;base64,..."}],
+   "lines": [{"index": 1, "written": "...", "kind": "equation", "image_id": "w1", "box_2d": [..]}]}
+  ```
+- `POST /api/confirm`: JSON `{"session_id": "...", "question_text": "...", "lines": [{"index": 1, "written": "..."}]}`. Response:
+  ```json
+  {"lines": [{"index": 1, "written": "...", "kind": "...", "image_id": "w1", "box_2d": [..], "sympy_ok": true}],
+   "location": {"line": 2, "image_id": "w1", "box_2d": [..], "mode": "tutor", "source": "agree", "confident": true},
+   "phase": "fix_line", "level": 0, "level_name": "Point", "message": "..."}
+  ```
+- `POST /api/turn`: JSON `{"session_id": "...", "message": "..."}` → `{"message": "...", "phase": "...", "level": 1, "level_name": "Why", "label": "incorrect", "verified": false, "done": false}`
+- `GET /api/session/{id}/teacher` →
+  ```json
+  {"question": {...}, "lines": [{"index", "written", "sympy", "kind", "sympy_ok"}],
+   "reference": {"final_answer": "...", "steps": [...]},
+   "diagnosis": {...all fields...}, "location": {...},
+   "phase": "...", "level": 2, "stuck_count": 1, "llm_calls": 9,
+   "history": [{"role", "text", "label", "level", "verified", "plan"}]}
+  ```
+- Errors: `ImageError`/`TranscriptionError`/`ValueError` → 400 `{"detail": msg}`; `LLMError` → 502 `{"detail": "The AI service is busy or unavailable. Please try again in a moment."}`; unknown session → 404.
+- Serve `app/static/` at `/` with `StaticFiles(html=True)` mounted **after** the API routes. Create a minimal placeholder `app/static/index.html` if none exists (phase 4 replaces it).
+- Run: `.venv/bin/uvicorn app.main:app --reload --port 8000`.
+
+### 3.11 `scripts/sim_chat.py`
+
+Drives `app.service` directly (no server). Same input args as try_transcribe plus `--language` and `--script "msg1|msg2|..."`. Prints the opening message, then for each scripted message (or interactive stdin input if no `--script`) prints student → tutor with `[phase, level name, label, verified]`. Stops at phase `done`. At the end, prints whether any tutor message contained a normalised answer form (should be "no leaks").
+
+### Phase 3 acceptance
+
+1. `pytest -q tests` passes (all modules).
+2. Quick student on `quadratic`:
+   `--script "oh wait it should be -1(x-3), so 2x(x-3) - 1(x-3) = 0|(2x-1)(x-3)=0 so x = 1/2 or x = 3"` → reaches `done` in 2 turns.
+3. Confused student on `quadratic`:
+   `--script "I checked it, it looks fine|is it (x+3)?|I don't get it, just tell me the answer|2x(x-3) - 1(x-3) = 0|x = 1/2 and x = 3"` → ladder climbs to ≥ 3 before the fix, the wants_answer turn refuses, ends `done`, no leaks.
+4. One Hinglish run of the quick script works (message in Roman-script Hinglish).
+5. Server: `uvicorn` starts; a `curl` upload + confirm + turn round trip on a synthetic sample returns the documented shapes.
+
+---
+
+## Phase 4: Frontend (`app/static/index.html`, `styles.css`, `app.js`)
+
+Plain HTML/CSS/JS, no build step, no framework. KaTeX from jsDelivr (`katex.min.css`, `katex.min.js`, `contrib/auto-render.min.js`) for `$...$` in chat. Must work on a phone width (≥ 360 px) and a laptop.
+
+**Visual direction:** a notebook and a teacher's red pen. Warm off-white paper background (#faf8f2-ish), ink-blue text and primary buttons, red only for the "look here" box and the error line marker, green for verified lines. A clean sans for UI (system font stack) and a slightly handwritten accent for the tutor name is optional. Generous spacing, rounded cards, no gradients-everywhere AI look. Product name: **"Galti Finder"**, subtitle "Find where your thinking broke, then fix it yourself." (Galti = mistake.)
+
+**Screen 1: Upload**
+- Question mode segmented control: **Photo of question** / **Question is on my page** / **Type it**. Show the matching input (file picker with preview / note / textarea).
+- Working photos: up to 3 file inputs with thumbnails, "Add another page" button, remove buttons. Accept `image/*` (incl. HEIC); `capture="environment"` friendly.
+- Language select (English / हिंदी Hindi / Hinglish).
+- Optional "What's confusing you?" textarea.
+- "Check my work" button → `POST /api/upload` with FormData. Client-side validation messages.
+- While waiting: progress panel cycling messages every ~4 s: "Reading your handwriting…", "Separating the question from your working…", "Lining up each step…".
+
+**Screen 2: Confirm**
+- Title "Here's what I read. Is this what you wrote?"
+- Left: the working image(s) with every line's box drawn faintly + its number (canvas overlay). Right: editable question textarea + one input per line, numbered. Hovering/focusing a line highlights its box.
+- Explain: "Fix anything I misread. Don't fix your maths, I'm here to help with that!"
+- "Looks right, check it" → `POST /api/confirm` with all lines. Progress messages: "Solving it myself first…", "Checking every step…", "Finding where it went wrong…".
+
+**Screen 3: Tutor**
+- Left/top: question text (and the question photo thumbnail if any, click to enlarge); working image(s) with a **red rounded box around the error line** on the right page, with a small red "Look here" tag; other lines get faint green ticks if `sympy_ok` true. If `mode == ask_to_explain`, use an amber box; if `no_error`, no red box and a green "All steps check out" badge. If the box is missing, highlight the line in a transcribed-lines list instead.
+- Hint meter: 5 steps labelled Point · Why · Example · What · Fix, the current level filled. Animate the change (respect `prefers-reduced-motion`).
+- Chat panel: tutor bubbles (rendered with KaTeX auto-render) and student bubbles; input + Send; Enter to send; disabled while waiting, with a typing indicator. When `done`, show a celebration card with the takeaway and a "Try another question" button that resets to screen 1.
+- Teacher view toggle (top right, "Teacher view"): a slide-over panel that fetches `GET /api/session/{id}/teacher` and shows: per-line SymPy ✓/✗/? and kind, verdict source and confidence, diagnosis (error description, understanding type), current plan, the ladder history (level per turn with labels and verified flags), the reference final answer (labelled "hidden from student"), LLM call count. Refresh it after every turn while it's open.
+- Errors from the API: show a friendly inline banner with the `detail` text and a retry option.
+
+**Canvas overlay maths:** `box_2d = [ymin, xmin, ymax, xmax]` normalised 0–1000 relative to the served image. Draw on a `<canvas>` absolutely positioned over the `<img>`, sized to the image's rendered size; redraw on `resize` and on image `load`.
+
+### Phase 4 acceptance
+
+1. `node --check app/static/app.js` passes (if node is installed).
+2. Server serves `/` and the three screens are reachable through a real run: upload a synthetic sample, confirm, exchange two turns, open the teacher view.
+3. No console errors in the browser during the flow (check with the browser tools if available; otherwise state clearly that it was not checked).
+4. Works at 375 px width (layout stacks vertically).
+
+---
+
+## Phase 5 (after review, not delegated yet)
+
+FERMAT subset + user's real photos in `eval/cases.json`, README (setup, approach, results table, credits), demo recording, push.

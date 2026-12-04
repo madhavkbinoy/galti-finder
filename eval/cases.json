@@ -1,0 +1,62 @@
+[
+  {
+    "id": "quadratic",
+    "mode": "photo",
+    "question_image": "samples/synthetic/quadratic_question.jpg",
+    "typed_question": null,
+    "working_images": ["samples/synthetic/quadratic_w1.jpg"],
+    "expected_line": 2,
+    "expected_error": "sign of -1 when taking common factor",
+    "source": "synthetic"
+  },
+  {
+    "id": "identity_same_page",
+    "mode": "same_page",
+    "question_image": null,
+    "typed_question": null,
+    "working_images": ["samples/synthetic/identity_same_page_w1.jpg"],
+    "expected_line": 2,
+    "expected_error": "(sinA + cosA)^2 expanded as sin^2A + cos^2A, dropping the cross term",
+    "source": "synthetic"
+  },
+  {
+    "id": "linear_two_pages",
+    "mode": "typed",
+    "question_image": null,
+    "typed_question": "Solve the pair of equations: 2x + y = 5 and x - y = 1",
+    "working_images": ["samples/synthetic/linear_two_pages_w1.jpg", "samples/synthetic/linear_two_pages_w2.jpg"],
+    "expected_line": 2,
+    "expected_error": "added 5 and 1 as 4 instead of 6 when combining the equations",
+    "source": "synthetic"
+  },
+  {
+    "id": "area_arithmetic",
+    "mode": "photo",
+    "question_image": "samples/synthetic/area_arithmetic_question.jpg",
+    "typed_question": null,
+    "working_images": ["samples/synthetic/area_arithmetic_w1.jpg"],
+    "expected_line": 3,
+    "expected_error": "22 x 14 computed as 308 instead of the correct 22 x 7 = 154",
+    "source": "synthetic"
+  },
+  {
+    "id": "ap_correct",
+    "mode": "same_page",
+    "question_image": null,
+    "typed_question": null,
+    "working_images": ["samples/synthetic/ap_correct_w1.jpg"],
+    "expected_line": -1,
+    "expected_error": "fully correct, no error",
+    "source": "synthetic"
+  },
+  {
+    "id": "heights_ratio",
+    "mode": "photo",
+    "question_image": "samples/synthetic/heights_ratio_question.jpg",
+    "typed_question": null,
+    "working_images": ["samples/synthetic/heights_ratio_w1.jpg"],
+    "expected_line": 1,
+    "expected_error": "tan 30 degrees ratio inverted: wrote 30/h instead of h/30",
+    "source": "synthetic"
+  }
+]

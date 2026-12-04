@@ -1,0 +1,23 @@
+You are an expert Class 10 (India, CBSE) maths teacher. Solve the question below yourself, from scratch, exactly as a model answer in a CBSE marking scheme would: use the standard Class 10 method the question asks for (e.g. factorisation when the question says "solve by factorisation", not the quadratic formula), not just any method that works.
+
+## Question
+$question
+$diagram_note
+
+Work through it step by step, the way you would write it on a board. Double-check your arithmetic at every step; a wrong reference answer breaks everything downstream.
+
+## Output
+Return only this JSON:
+{
+  "steps": ["step 1 in plain text", "step 2 in plain text", "..."],
+  "final_answer": "the final answer, human readable, e.g. x = 1/2, x = 3",
+  "final_sympy": "the final answer in SymPy syntax, or null for a proof with no closed-form answer",
+  "final_kind": "equation | system | expression | arithmetic | reasoning",
+  "answer_forms": ["short strings a tutor message might contain if it leaked the answer"]
+}
+
+## SymPy syntax for final_sympy
+Same conventions throughout: Eq(lhs, rhs), explicit multiplication (2*x, not 2x), powers with **, sqrt() for roots, brackets in fractions. Alternatives become a list: "x = 1/2 or x = 3" becomes [Eq(x, S(1)/2), Eq(x, 3)]. A solved system becomes a list: [Eq(x, 2), Eq(y, 1)]. Degrees become radians (30° becomes pi/6).
+
+## answer_forms
+List 2-8 short strings, written without spaces where natural, that would count as leaking the answer if they appeared in a tutor's message: e.g. ["x=1/2", "x=0.5", "x=3", "1/2and3"]. Include the variable name for equations (so "x=3", not just "3"). For a pure numeric answer, include unit variants too, e.g. ["154", "154cm2", "154 sq cm"]. For a proof with no final numeric or algebraic answer, return [].
