@@ -32,7 +32,7 @@ Open **http://localhost:8000**.
 GALTI_FAKE_LLM=1 uvicorn app.main:app --port 8000
 ```
 
-**Tests** (no network needed): `python -m pytest -q tests` (127 tests).
+**Tests** (no network needed): `python -m pytest -q tests` (139 tests).
 
 ### Using it
 1. Choose how the question is given: **photo**, **on the same page** as the working, or **typed**.
@@ -70,7 +70,7 @@ photos ──► Transcribe (Gemini vision) ──► Confirm screen (student fi
 | **SymPy check** | Deterministically checks each line against the previous one: same solution set for equations, same joint solution for systems, equal value for expressions, correct numbers for arithmetic lines. Catches sign slips, lost roots (dividing by *x*), (a+b)² = a²+b², and so on. | Code |
 | **Diagnose** | Finds the earliest wrong line (or −1), describes the specific misconception, notes what was right before it, and stores the corrected step privately. | Gemini |
 | **Locate** | Combines both verdicts with fixed rules. If they **agree**, the box is red and confident. SymPy wins on lines it can check; Gemini covers proofs and word problems. If they **disagree**, the tutor asks the student to explain the step instead of declaring an error. | Code |
-| **Tutor loop** | Each reply is labelled (correct / incorrect / confused / question / off-topic / wants the answer). A **SymPy check of the student's fix overrides the AI's label**. A state machine picks the hint level and Gemini writes the hint. | Both |
+| **Tutor loop** | Each reply is labelled (correct / progress / incorrect / confused / question / off-topic / wants the answer). **SymPy checks any maths the student writes, and its verdict overrides the AI's label.** A state machine picks the stage and hint level; Gemini writes the hint. | Both |
 | **Leak guard** | Before any hint is shown, code checks it for the final answer (or the corrected line, before the last level). If found, the hint is regenerated, then falls back to a safe nudge. | Code |
 
 ### The hint ladder
@@ -83,11 +83,15 @@ photos ──► Transcribe (Gemini vision) ──► Confirm screen (student fi
 | 3 | **What** | "Instead of dividing by x, move everything to one side." |
 | 4 | **Fix the step** | Shows only the corrected line 2. The student still finishes the problem. |
 
-A student who's **stuck** moves up a level. One who's **making progress** stays put. Asking for the answer is refused kindly. The quick student in the demo finishes at level 0; the confused one climbs to level 3. The session ends with a one-line takeaway ("Remember: never divide by a variable…").
+A student who's **stuck** moves up a level. One who's **making progress** (say, answering a hint question correctly) stays put. Asking for the answer is refused kindly.
+
+**Two stages, both guided:**
+1. **Fix the broken line.** This stage only ends when SymPy confirms the rewritten line is correct, not when the AI thinks so.
+2. **Finish the problem.** Fixing one line isn't enough if the student then can't factor. The ladder resets to Point and walks them through each next step the same way: *"What do both terms have in common?"* → *"If you divide both by 2x, what's left?"* → a worked example with a different letter → only if still stuck, the single next line. A correct in-between step like `2x(x − 3) = 0` counts as progress. The session ends only when SymPy confirms the final answer, with a one-line takeaway ("Remember: never divide an equation by a variable…").
 
 ### Free-tier engineering
 The project runs entirely on Gemini's free tier, which allows ~20 requests per model per day (reset at midnight Pacific). To make that workable:
-- **Per-task model chains with automatic fallback** (`app/config.py`, `app/llm/client.py`). Each task starts on a different model, so quotas drain in parallel. On a daily-quota error the model is skipped until its reset time; on overload or a timeout the next model is tried. Bad requests fail loudly instead.
+- **Per-task model chains with automatic fallback** (`app/config.py`, `app/llm/client.py`). Each task starts on a different model, so quotas drain in parallel. On a daily-quota error the model is skipped until its reset time; on overload or a timeout the next model is tried, and models that were only briefly overloaded get one more try before the student sees an error. Bad requests fail loudly instead.
 - **A usage ledger** (`.cache/usage.jsonl`) records every real call. `python scripts/quota.py` shows calls and estimated remaining per model.
 - **A development response cache** (`LLM_CACHE=1`, used by the scripts and eval only) means repeat tests cost nothing.
 - **Fake-AI mode** for zero-quota UI work.
@@ -108,7 +112,12 @@ Evaluated on my own handwritten photos (real notebook paper, phone camera, three
 | Evaluate 2 sin 30° + 3 tan 45° − cos 60° | used sin 30° = √3/2 | ✅ correct | agree |
 | Sum of 15 terms of AP 2, 5, 8 | none (correct work) | _final run pending_ | — |
 
-Live tutoring on the 2x² = 6x photo: the quick student fixed it in one turn; the confused student went Point → Why → Example → What, was refused when asking for the answer, fixed the line (verified by SymPy), and reached x = 0, 3 themselves. **No answer leaks in either conversation.**
+Live tutoring on the 2x² = 6x photo, three scripted students:
+- **Quick:** fixed the line in one turn and finished in two.
+- **Confused:** went Point → Why → Example → What, was refused when asking for the answer, fixed the line (SymPy-verified) and reached x = 0, 3 themselves.
+- **Can't factor:** after fixing the line, asked "how do I factor it?" and said "I don't get it"; was guided to `2x(x − 3) = 0` and then to x = 0, 3, each step SymPy-verified.
+
+**No answer leaks in any conversation.**
 
 _The real photos are kept out of the repo for privacy; the synthetic samples in `samples/synthetic/` are included. `python eval/run_eval.py` runs the evaluation._
 
@@ -130,7 +139,7 @@ app/
   static/            frontend (plain HTML/CSS/JS, KaTeX)
 eval/                eval cases and runner
 scripts/             try_transcribe, try_analyse, sim_chat, quota, sample generators
-tests/               127 offline tests
+tests/               139 offline tests
 docs/HLD.md          design document
 ```
 
