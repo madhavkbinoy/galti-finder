@@ -11,6 +11,14 @@ from .state_machine import SITUATIONS
 
 SYMPY_MARK = {True: "✓", False: "✗", None: "?"}
 HISTORY_TURNS = 6
+# Spelled out per language: a bare "Hindi" was answered in Roman-script Hinglish.
+LANGUAGE_INSTRUCTIONS = {
+    "English": "English",
+    "Hindi": ("Hindi, written ONLY in Devanagari script, e.g. 'बहुत बढ़िया! अब लाइन 2 को ध्यान से देखो।' "
+              "Never write Hindi words in Roman/Latin letters (not 'bahut badhiya'). Maths stays in standard notation"),
+    "Hinglish": ("Hinglish: Hindi words written in Roman letters mixed with English, the way Indian students "
+                 "text, e.g. 'Bahut badhiya! Ab line 2 ko dhyaan se dekho.'"),
+}
 # The one-line rule to remember belongs at the end, once the student has solved it.
 TAKEAWAY_SITUATIONS = {"solved"}
 
@@ -76,7 +84,7 @@ def respond(state: SessionState, directive: Directive, student_message: Optional
         corrected_step = diagnosis.corrected_step
 
     variables = {
-        "language": state.language,
+        "language": LANGUAGE_INSTRUCTIONS.get(state.language, state.language),
         "question": state.transcript.question_text,
         "lines": _format_lines(state),
         "error_line_no": str(error_line_no) if error_line_no else "-",
@@ -85,7 +93,8 @@ def respond(state: SessionState, directive: Directive, student_message: Optional
                               else diagnosis.error_description if diagnosis else ""),
         "correct_so_far": diagnosis.correct_so_far if diagnosis else "",
         "corrected_step": corrected_step,
-        "takeaway": (diagnosis.takeaway if diagnosis and directive.situation in TAKEAWAY_SITUATIONS
+        "takeaway": ((state.takeaway_display or diagnosis.takeaway)
+                     if diagnosis and directive.situation in TAKEAWAY_SITUATIONS
                      else "(not yet: the rule is saved for the very end, do not state any general rule now)"),
         "level_name": level.name,
         "level_instruction": _fill(level.instruction, error_line_no),

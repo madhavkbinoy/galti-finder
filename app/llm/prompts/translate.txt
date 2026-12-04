@@ -1,0 +1,8 @@
+Translate this one-sentence maths rule for an Indian Class 10 student into: $language
+
+Rule: $text
+
+Keep it one short sentence, keep any maths in standard notation, and keep the meaning exactly.
+
+Return only this JSON:
+{"text": "the translated sentence"}

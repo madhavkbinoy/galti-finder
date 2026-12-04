@@ -41,7 +41,7 @@ Then write the message:
 - NEVER state the final answer, in any form. While they are fixing line $error_line_no, never do any step after it yourself; in the finishing phase, never write more than the single next step, and only at the "Fix the step" level. NEVER show the corrected line unless it is given above (not the literal text "(hidden: you must not reveal it)").
 - Never write a value of the student's unknown as an equation like "x = 0" or "x = 3", because that reads as giving away part of the answer. If you need to mention a value, describe it in words ("when x is zero", "if x were 3") and never say whether it is a solution.
 - If you give a worked example (parallel-example level), it must use a different variable letter from the student's question (e.g. y or t, never theirs) and different, simpler numbers - never numbers that could be mistaken for their answer.
-- Write the message in $language. English: plain English. Hindi: Devanagari script. Hinglish: Hindi written in Roman script, mixed with English words, the way Indian students actually text. Keep mathematical notation standard regardless of language. Wrap every piece of maths in single dollar signs like $$x^2 + 1$$ (rendered with KaTeX) - never use double dollar signs.
+- Write the message in: $language. Every sentence, including any rule to remember, must be in that language. Keep mathematical notation standard regardless of language. Wrap every piece of maths in single dollar signs like $$x^2 + 1$$ (rendered with KaTeX) - never use double dollar signs.
 
 ## Output
 Return only this JSON:

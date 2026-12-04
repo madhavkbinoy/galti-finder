@@ -28,7 +28,8 @@ WORKING = SAMPLES / "quadratic_w1.jpg"
 
 @pytest.fixture(autouse=True)
 def _fake_llm(monkeypatch):
-    for module in (transcriber, solver, diagnoser, assessor, responder):
+    from app.tutor import translate
+    for module in (transcriber, solver, diagnoser, assessor, responder, translate):
         monkeypatch.setattr(module, "generate_json", fake_generate_json)
     yield
 
@@ -390,3 +391,24 @@ def test_student_who_cannot_factor_is_guided_to_the_end(client, no_spot):
 
 def test_mode_endpoint_reports_fake_ai(client):
     assert client.get("/api/mode").json() == {"fake_ai": False}
+
+
+def test_hindi_session_done_card_shows_translated_takeaway(client):
+    session_id = _upload(client, language="Hindi")["session_id"]
+    _confirm(client, session_id)
+    client.post("/api/spot", json={"session_id": session_id, "line": 2})
+    say = lambda m: client.post("/api/turn", json={"session_id": session_id, "message": m}).json()
+    say("2x(x-3) - 1(x-3) = 0")
+    r = say("so x = 1/2 and x = 3")
+    assert r["done"] is True
+    assert r["takeaway"].startswith("[Hindi")  # the fake translation, not the stored English rule
+
+
+def test_english_session_done_card_keeps_original_takeaway(client):
+    session_id = _upload(client)["session_id"]
+    _confirm(client, session_id)
+    client.post("/api/spot", json={"session_id": session_id, "line": 2})
+    say = lambda m: client.post("/api/turn", json={"session_id": session_id, "message": m}).json()
+    say("2x(x-3) - 1(x-3) = 0")
+    r = say("so x = 1/2 and x = 3")
+    assert r["done"] is True and not r["takeaway"].startswith("[")

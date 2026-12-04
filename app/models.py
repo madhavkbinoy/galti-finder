@@ -153,6 +153,7 @@ class SessionState(BaseModel):
     last_good_sympy: Optional[str] = None   # the student's latest verified line in the finish phase
     last_good_kind: LineKind = "reasoning"
     last_good_text: Optional[str] = None    # how the student wrote it, for the tutor's context
+    takeaway_display: Optional[str] = None  # the takeaway as shown on the done card, in the student's language
     history: List[HistoryItem] = []
     llm_calls: int = 0
     calls: List[dict] = []        # per-call log: task, model, seconds, cached, fallbacks, stage

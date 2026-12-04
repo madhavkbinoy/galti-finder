@@ -20,6 +20,7 @@ from .tutor import spot as spot_messages
 from .tutor.assessor import assess
 from .tutor.leak_guard import FALLBACK, LEVEL_FALLBACK_EN, find_leak
 from .tutor.responder import respond
+from .tutor.translate import translate_takeaway
 from .tutor.state_machine import next_turn, spot_guess, start
 from .tutor.verification import final_checkable, fix_checkable, verify_fix, verify_progress
 
@@ -258,6 +259,10 @@ def turn(session_id: str, message: str) -> Tuple[SessionState, HistoryItem]:
             progress_update = {"last_good_sympy": assessment.student_math_sympy,
                                "last_good_kind": assessment.student_math_kind,
                                "last_good_text": message}
+        if directive.situation == "solved" and state.diagnosis:
+            translated = translate_takeaway(state.diagnosis.takeaway, state.language)
+            if translated:
+                progress_update["takeaway_display"] = translated
         context = state.model_copy(update=progress_update)
 
         reply = respond(context, directive, student_message=message)

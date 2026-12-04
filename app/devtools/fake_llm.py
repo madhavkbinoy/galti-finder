@@ -162,6 +162,8 @@ def fake_generate_json(task, variables, images=None, light=False):
         return _assess_response(variables)
     if task == "reply":
         return _reply_response(variables)
+    if task == "translate":
+        return {"text": f"[{variables.get('language', '')[:8]}] {variables.get('text', '')}"}
     raise ValueError(f"fake_generate_json: no canned response for task '{task}'")
 
 
@@ -185,7 +187,8 @@ def install_fake_llm() -> None:
     import app.pipeline.transcriber as transcriber
     import app.tutor.assessor as assessor
     import app.tutor.responder as responder
+    import app.tutor.translate as translate
 
     client.generate_json = fake_generate_json
-    for module in (transcriber, solver, diagnoser, assessor, responder):
+    for module in (transcriber, solver, diagnoser, assessor, responder, translate):
         module.generate_json = fake_generate_json

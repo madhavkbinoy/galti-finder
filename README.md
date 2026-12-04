@@ -114,7 +114,7 @@ The project runs entirely on Gemini's free tier, which allows ~20 requests per m
 - **Fake-AI mode** for zero-quota UI work.
 
 ### Languages
-Replies can be in **English, Hindi or Hinglish**. Reasoning stays in English internally and only the student-facing message is translated (models reason less reliably in Indian languages).
+Replies can be in **English, Hindi (Devanagari) or Hinglish**, matching Seekho's aim of learning in your own language. Reasoning stays in English internally and only the student-facing message is in the chosen language (models reason less reliably in Indian languages). The line-guessing messages are pre-written in all three, and the rule to remember is translated by a small separate call when the problem is solved. Students can reply in any of the three. Tested live on the 2x² = 6x photo in Hindi and Hinglish: hints in the right script, "उत्तर बता दो" / "answer bata do" refused, every step SymPy-verified.
 
 ---
 

@@ -172,6 +172,17 @@ async def api_confirm(body: ConfirmRequest):
     }
 
 
+def _done_takeaway(state):
+    """The done card's rule to remember: the tutor's translated version if it gave one."""
+    if state.phase != "done":
+        return None
+    if state.takeaway_display:
+        return state.takeaway_display
+    if state.language != "English":
+        return None  # the stored rule is in English; the card shows the tutor's last message instead
+    return state.diagnosis.takeaway if state.diagnosis else None
+
+
 @app.post("/api/turn")
 async def api_turn(body: TurnRequest):
     state, tutor_item = service.turn(body.session_id, body.message)
@@ -186,7 +197,7 @@ async def api_turn(body: TurnRequest):
         "label": student_item.label if student_item else None,
         "verified": student_item.verified if student_item else None,
         "done": state.phase == "done",
-        "takeaway": state.diagnosis.takeaway if state.phase == "done" and state.diagnosis else None,
+        "takeaway": _done_takeaway(state),
     }
 
 
