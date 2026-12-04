@@ -27,18 +27,21 @@ def verify_fix(state: SessionState, assessment: Assessment) -> Optional[bool]:
     if not state.location or not state.location.line:
         return None
     error_line = state.transcript.lines[state.location.line - 1]
-    ref_sympy, ref_kind = _reference_before_error(state)
-
-    reference = parse(ref_sympy)
     student = parse(assessment.student_math_sympy)
-    if reference is None or student is None:
+    if student is None:
+        return None
+
+    if error_line.kind == "arithmetic":
+        return check_arithmetic(student)
+
+    ref_sympy, ref_kind = _reference_before_error(state)
+    reference = parse(ref_sympy)
+    if reference is None:
         return None
 
     if sp.srepr(reference) == sp.srepr(student):
         return None  # they just copied the line before, not a fix
 
-    if error_line.kind == "arithmetic":
-        return check_arithmetic(student)
     return follows(reference, ref_kind, student, assessment.student_math_kind)
 
 

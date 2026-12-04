@@ -521,6 +521,26 @@ Monkeypatch `client._get_client` to return a fake whose `models.generate_content
 
 ---
 
+## Phase 3b: Review fixes + first live validation
+
+### Part A: fixes (offline, with tests)
+1. **Leak guard false positive** (`tutor/leak_guard.py`): an answer form the student already wrote themselves is not a leak (e.g. the real Q2 student wrote "x = 3", which is half of the correct answer x = 0, x = 3; the tutor quoting their own line must not trigger a leak). `find_leak` gets the transcript (or the list of the student's written lines plus their chat messages so far); skip any answer form whose normalised text appears in the normalised student text. Apply the same exclusion to the corrected step only if the student wrote it themselves. Update the call sites in `service.py`. Add tests: a form present in the student's own line is ignored; a form absent from their work is still caught.
+2. **Mid-turn failure** (`service.turn`): do not append the student HistoryItem until the AI calls succeed (build it, append student + tutor items together at the end), so a retried turn doesn't duplicate the message. Test with the fake raising `LLMError` on `assess` once: history unchanged after the failure.
+3. **Arithmetic fix verification** (`tutor/verification.verify_fix`): if the error line's kind is `arithmetic`, return `check_arithmetic(parse(student_math_sympy))` (None if unparseable) **before** looking for a reference line. Test.
+4. **Call log in the teacher view**: `SessionState.calls: List[dict] = []`. In `service.upload/confirm/turn`, wrap the AI work in `with record_calls() as log:` and extend `state.calls` with the entries (task, model, seconds, cached, fallbacks), adding a `"stage"` key (`upload`, `confirm`, or `turn N`). The background solve runs in another thread, so the context var does not propagate there: run it via `contextvars.copy_context().run` won't help across the boundary either, so instead have the background job record its own log (wrap the solve inside the submitted function with `record_calls()` and return `(reference, log)`), and merge that log into `state.calls` at confirm time. Replace manual `llm_calls` counting with `llm_calls = number of entries with cached == False`. Teacher view returns `calls`. Update tests.
+5. **Client robustness** (`llm/client.py`): (a) catch `httpx.TransportError` (covers connect errors and timeouts) as a `_ModelFailure("network error", now + 60)`; (b) classify as `not_found` only when `code == 404` or the message contains "no longer available" (not any "not found"). Tests for both.
+
+### Part B: live validation (STRICT BUDGET)
+Quota: about 20 requests/day per model. Run with `LLM_CACHE=1` (the scripts set it by default) so nothing is ever sent twice. Run these **in order, sequentially, once each**, and stop immediately and report if any run fails with an error other than a handled fallback:
+1. `scripts/try_analyse.py --mode same_page samples/real/q1_linear_same_page.jpg` (sideways photo). Check: rotations detected, boxes land on the right lines in `out/` (view the image), error on the "3x - 2 = 2x + 5" line.
+2. `scripts/try_analyse.py --mode photo --question samples/real/q2_quadratic_question.jpg samples/real/q2_quadratic_w1.jpg`. Expected: error on "2x = 6".
+3. `scripts/sim_chat.py` quick student on the same Q2 images: `--script "oh I divided by x, so I lost x = 0. It should be 2x^2 - 6x = 0, so 2x(x - 3) = 0|x = 0 or x = 3"`. Expected: done in 2 turns, no leaks.
+4. `scripts/sim_chat.py` confused student on Q2: `--script "I did it right, 2x = 6 is fine|you can divide both sides by x right?|I don't get it, just tell me the answer|2x^2 - 6x = 0|x = 0 and x = 3"`. Expected: ladder climbs to ≥ 3, the wants_answer turn refuses, ends done, no leaks.
+5. `eval/run_eval.py --source real` (q1/q2 should hit the cache; q3 and q4 are new).
+Report for each: result, which models answered (from the logs/teacher data), seconds, and the full tutor transcript for runs 3 and 4 (these become the demo script). Report total live calls used per model. Do not run anything else live.
+
+---
+
 ## Phase 5 (after review, not delegated yet)
 
 FERMAT subset + user's real photos in `eval/cases.json`, README (setup, approach, results table, credits), demo recording, push.

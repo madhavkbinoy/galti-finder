@@ -2,7 +2,13 @@
 quadratic synthetic sample (2x^2 - 7x + 3 = 0, sign slip taking -1 out of a
 bracket on line 2 - see HLD Appendix B). Used by test_api.py so the whole API
 can be exercised with ZERO network calls (BUILD_PLAN "Phase 3 note (quota)").
+
+Each fake still logs to app.llm.client's call log (the same mechanism the real
+generate_json uses) so that service.py's record_calls()/state.calls plumbing
+is exercised too, even though no real model is ever called.
 """
+
+from app.llm.client import _log_call
 
 TRANSCRIBE_RESPONSE = {
     "readable": True,
@@ -89,6 +95,7 @@ def _reply_response(variables):
 
 
 def fake_generate_json(task, variables, images=None, light=False):
+    _log_call(task, model="fake-model", seconds=0.0, cached=False, fallbacks=[])
     if task == "transcribe":
         return TRANSCRIBE_RESPONSE
     if task == "solve":
@@ -105,5 +112,6 @@ def fake_generate_json(task, variables, images=None, light=False):
 def leaking_reply(task, variables, images=None, light=False):
     """A deliberately stubborn reply fake: leaks the answer every time, even
     on the leak-guard's regenerate attempt, to exercise the language fallback."""
+    _log_call(task, model="fake-model", seconds=0.0, cached=False, fallbacks=[])
     return {"plan": {"error_type": "sign error", "strategy": "affirm", "intention": "signal solved"},
            "message": "Just so you know, x=1/2 and x=3 are the two solutions here."}

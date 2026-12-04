@@ -19,10 +19,14 @@ def normalise(text: str) -> str:
 
 
 def find_leak(message: str, reference: Reference, diagnosis: Optional[Diagnosis],
-              allow_corrected_step: bool, phase: Phase) -> Optional[str]:
+              allow_corrected_step: bool, phase: Phase, student_text: str = "") -> Optional[str]:
+    """`student_text` is everything the student has written themselves so far
+    (their transcribed lines plus their chat messages): a form they already
+    wrote is not a leak when the tutor quotes it back at them."""
     if phase == "done":
         return None
     normalised = normalise(message)
+    student_normalised = normalise(student_text)
 
     for form in reference.answer_forms:
         norm_form = normalise(form)
@@ -30,12 +34,15 @@ def find_leak(message: str, reference: Reference, diagnosis: Optional[Diagnosis]
             continue
         if len(norm_form) <= 2 and norm_form.isdigit():
             continue  # too many false hits, e.g. "line 3"
+        if norm_form in student_normalised:
+            continue  # they already wrote this themselves
         if norm_form in normalised:
             return form
 
     if not allow_corrected_step and diagnosis and diagnosis.corrected_step:
         norm_corrected = normalise(diagnosis.corrected_step)
-        if len(norm_corrected) >= 5 and norm_corrected in normalised:
+        if (len(norm_corrected) >= 5 and norm_corrected in normalised
+                and norm_corrected not in student_normalised):
             return diagnosis.corrected_step
 
     return None

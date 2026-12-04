@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ.setdefault("LLM_CACHE", "1")  # reuse cached responses; never burns live quota by default
 
 from app.image_prep import orient, prepare_images  # noqa: E402
+from app.llm.client import record_calls  # noqa: E402
 from app.pipeline.analyse import analyse  # noqa: E402
 from app.pipeline.transcriber import transcribe  # noqa: E402
 
@@ -41,13 +42,21 @@ def main():
     images = prepare_images(question, [Path(p).read_bytes() for p in args.working])
 
     t0 = time.time()
-    transcript = transcribe(images, args.mode, args.typed)
-    t1 = time.time()
-    images, transcript = orient(images, transcript)
-    analysis = analyse(transcript, images)
+    with record_calls() as log:
+        transcript = transcribe(images, args.mode, args.typed)
+        t1 = time.time()
+        rotations = dict(transcript.rotations)
+        images, transcript = orient(images, transcript)
+        analysis = analyse(transcript, images)
     t2 = time.time()
 
     print(f"\nTranscribed in {t1 - t0:.1f}s, analysed in {t2 - t1:.1f}s")
+    print(f"ROTATIONS detected (clockwise, as read): {rotations if rotations else '(none)'}")
+    print("CALLS:")
+    for entry in log:
+        tag = "cache" if entry["cached"] else entry["model"]
+        fallback_note = f" (fell back from: {', '.join(entry['fallbacks'])})" if entry["fallbacks"] else ""
+        print(f"  {entry['task']:<12} {tag:<22} {entry['seconds']:.1f}s{fallback_note}")
     print(f"QUESTION: {analysis.transcript.question_text}")
     if analysis.transcript.diagram_description:
         print(f"  figure: {analysis.transcript.diagram_description}")

@@ -164,7 +164,7 @@ def _classify(exc: errors.APIError) -> Tuple[str, float]:
         if _is_daily_quota(exc) or "per day" in message:
             return "quota_day", _retry_delay_seconds(exc, default=3600.0)
         return "quota_minute", _retry_delay_seconds(exc, default=5.0)
-    if code == 404 or "no longer available" in message or "not found" in message:
+    if code == 404 or "no longer available" in message:
         return "not_found", 0.0
     if code in (500, 503) or status == "UNAVAILABLE":
         return "unavailable", 0.0
@@ -195,8 +195,9 @@ def _call_model(model: str, contents: list, config) -> dict:
             if kind == "not_found":
                 raise _ModelFailure(f"{exc.code} not found", float("inf"))
             raise LLMError(f"Gemini error {exc.code}: {exc.message}") from exc
-        except (httpx.TimeoutException, TimeoutError):
-            raise _ModelFailure("timeout", time.monotonic() + 60)
+        except (httpx.TransportError, TimeoutError):
+            # covers connect errors, read errors and timeouts alike.
+            raise _ModelFailure("network error", time.monotonic() + 60)
         except json.JSONDecodeError:
             if retried_json:
                 raise _ModelFailure("invalid JSON twice", None)

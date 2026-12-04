@@ -78,6 +78,12 @@ def main():
         print(f"LEAK: a tutor message contained '{form}'")
     print("no leaks" if not leaks else "LEAKS FOUND")
 
+    print("\nCALLS:")
+    for entry in state.calls:
+        tag = "cache" if entry["cached"] else entry["model"]
+        fallback_note = f" (fell back from: {', '.join(entry['fallbacks'])})" if entry["fallbacks"] else ""
+        print(f"  [{entry['stage']:<8}] {entry['task']:<10} {tag:<22} {entry['seconds']:.1f}s{fallback_note}")
+
 
 if __name__ == "__main__":
     main()

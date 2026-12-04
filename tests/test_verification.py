@@ -78,6 +78,18 @@ def test_verify_fix_arithmetic_line_uses_check_arithmetic():
     assert verify_fix(state, still_wrong) is False
 
 
+def test_verify_fix_arithmetic_line_checked_even_with_no_reference_line():
+    # the arithmetic check must run BEFORE the reference-line lookup, so an
+    # arithmetic fix on line 1 (no question sympy, no earlier line) still
+    # verifies instead of falling through to None.
+    lines = [Line(index=1, written="= 22 x 14 = 308", sympy="[22*14, 308]", kind="arithmetic", image_id="w1")]
+    state = _state(lines, location_line=1)  # no question_sympy either
+    correct_fix = _assess("[22*7, 154]", kind="arithmetic")
+    assert verify_fix(state, correct_fix) is True
+    still_wrong = _assess("[22*7, 308]", kind="arithmetic")
+    assert verify_fix(state, still_wrong) is False
+
+
 # --- verify_final ------------------------------------------------------------
 
 def test_verify_final_solved_form_matches_reference():

@@ -6,9 +6,10 @@ lives here. See BUILD_PLAN 3.9.
 
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from .image_prep import orient, prepare_images
+from .llm.client import record_calls
 from .models import HistoryItem, Language, QuestionMode, SessionState, TutorReply
 from .pipeline.analyse import analyse
 from .pipeline.solver import solve
@@ -34,21 +35,41 @@ def _get_or_raise(session_id: str) -> SessionState:
     return state
 
 
+def _tag_stage(log: List[dict], stage: str) -> List[dict]:
+    for entry in log:
+        entry["stage"] = stage
+    return log
+
+
+def _merge_calls(state: SessionState, log: List[dict]) -> None:
+    state.calls.extend(log)
+    state.llm_calls = sum(1 for call in state.calls if not call["cached"])
+
+
 def upload(question_mode: QuestionMode, language: Language, question_photo: Optional[bytes],
           question_text: Optional[str], working_photos, student_question: Optional[str] = None) -> SessionState:
     images = prepare_images(question_photo, working_photos)
-    transcript = transcribe(images, question_mode, question_text)
+
+    with record_calls() as log:
+        transcript = transcribe(images, question_mode, question_text)
     images, transcript = orient(images, transcript)
 
     state = SessionState(
         id=str(uuid.uuid4()), language=language, mode=question_mode, images=images,
-        student_question=student_question, transcript=transcript, phase="awaiting_confirm", llm_calls=1,
+        student_question=student_question, transcript=transcript, phase="awaiting_confirm",
     )
+    _merge_calls(state, _tag_stage(log, "upload"))
     store.create(state)
 
-    future = _executor.submit(solve, transcript, images)
+    def _solve_job():
+        # runs on another thread, where the record_calls contextvar does not
+        # propagate from here - so the job keeps its own log and hands it back.
+        with record_calls() as solve_log:
+            reference = solve(transcript, images)
+        return reference, list(solve_log)
+
+    future = _executor.submit(_solve_job)
     store.set_solve_future(state.id, future)
-    state.llm_calls += 1  # the solve call is made now, even though it resolves in the background
     store.save(state)
     return state
 
@@ -59,19 +80,31 @@ def _fallback_message(language: Language, line_no: Optional[int]) -> str:
     return FALLBACK[language].replace("{n-1}", prev).replace("{n}", str(n) if n else "the step")
 
 
+def _student_written_text(state: SessionState, student_message: Optional[str]) -> str:
+    """Everything the student has written themselves: their transcribed lines
+    plus their chat messages so far, including the one being answered right
+    now (which, mid-turn, is not in state.history yet)."""
+    parts = [line.written for line in state.transcript.lines]
+    parts += [item.text for item in state.history if item.role == "student"]
+    if student_message:
+        parts.append(student_message)
+    return " ".join(parts)
+
+
 def _guarded_reply(state: SessionState, directive, reply: TutorReply,
-                   student_message: Optional[str]) -> TutorReply:
+                   student_message: Optional[str], phase: str) -> TutorReply:
     """Regenerate once on a leaked answer, then fall back to a safe nudge."""
-    leak = find_leak(reply.message, state.reference, state.diagnosis, directive.allow_corrected_step, state.phase)
+    student_text = _student_written_text(state, student_message)
+    leak = find_leak(reply.message, state.reference, state.diagnosis,
+                     directive.allow_corrected_step, phase, student_text)
     if leak is None:
         return reply
 
     extra = f"Your previous draft revealed '{leak}'. Rewrite it without revealing that."
     retry = respond(state, directive, student_message, extra=extra)
-    state.llm_calls += 1
 
     still_leaking = find_leak(retry.message, state.reference, state.diagnosis,
-                              directive.allow_corrected_step, state.phase)
+                              directive.allow_corrected_step, phase, student_text)
     if still_leaking is None:
         return retry
 
@@ -102,31 +135,30 @@ def confirm(session_id: str, question_text: Optional[str], edited_lines: Dict[in
 
     future = store.pop_solve_future(session_id)
     reference = None
+    solve_log: List[dict] = []
     if not question_edited and future is not None:
         try:
-            reference = future.result()
+            reference, solve_log = future.result()
         except Exception:
             reference = None  # fall back to re-solving inside analyse()
+    _merge_calls(state, _tag_stage(solve_log, "upload"))  # the solve call was made during upload
 
-    if reference is None:
-        state.llm_calls += 1  # analyse() will call solve() itself
+    with record_calls() as log:
+        analysis = analyse(transcript, state.images, reference=reference,
+                           edited_indices=edited_indices, question_edited=question_edited)
 
-    analysis = analyse(transcript, state.images, reference=reference,
-                       edited_indices=edited_indices, question_edited=question_edited)
-    state.llm_calls += 1  # diagnose
+        state.transcript = analysis.transcript
+        state.reference = analysis.reference
+        state.diagnosis = analysis.diagnosis
+        state.location = analysis.location
 
-    state.transcript = analysis.transcript
-    state.reference = analysis.reference
-    state.diagnosis = analysis.diagnosis
-    state.location = analysis.location
+        phase, level, directive = start(state.location)
 
-    phase, level, directive = start(state.location)
+        reply = respond(state, directive, student_message=None)
+        reply = _guarded_reply(state, directive, reply, student_message=None, phase=phase)
+    _merge_calls(state, _tag_stage(log, "confirm"))
+
     state.phase, state.ladder_level = phase, level
-
-    reply = respond(state, directive, student_message=None)
-    state.llm_calls += 1
-    reply = _guarded_reply(state, directive, reply, student_message=None)
-
     state.history.append(HistoryItem(role="tutor", text=reply.message, level=level, plan=reply.plan))
     store.save(state)
     return state
@@ -144,31 +176,34 @@ def turn(session_id: str, message: str) -> Tuple[SessionState, HistoryItem]:
         store.save(state)
         return state, closing
 
-    state.history.append(HistoryItem(role="student", text=message))
+    # Nothing is appended to history, and no phase/level is mutated, until every
+    # AI call below has succeeded - so a turn that fails partway (e.g. assess
+    # raises) and gets retried by the client never duplicates the student's
+    # message or leaves the session half-advanced.
+    turn_number = sum(1 for item in state.history if item.role == "student") + 1
 
-    assessment = assess(state, message)
-    state.llm_calls += 1
+    with record_calls() as log:
+        assessment = assess(state, message)
 
-    verified = None
-    if state.phase == "fix_line":
-        verified = verify_fix(state, assessment)
-    elif state.phase == "finish":
-        verified = verify_final(state, assessment)
+        verified = None
+        if state.phase == "fix_line":
+            verified = verify_fix(state, assessment)
+        elif state.phase == "finish":
+            verified = verify_final(state, assessment)
 
-    new_phase, new_level, new_stuck, directive = next_turn(
-        state.phase, state.ladder_level, state.stuck_count, assessment, verified)
+        new_phase, new_level, new_stuck, directive = next_turn(
+            state.phase, state.ladder_level, state.stuck_count, assessment, verified)
+
+        reply = respond(state, directive, student_message=message)
+        reply = _guarded_reply(state, directive, reply, student_message=message, phase=new_phase)
+    _merge_calls(state, _tag_stage(log, f"turn {turn_number}"))
+
     state.phase, state.ladder_level, state.stuck_count = new_phase, new_level, new_stuck
 
-    student_item = state.history[-1]
-    student_item.label = assessment.label
-    student_item.level = new_level
-    student_item.verified = verified
-
-    reply = respond(state, directive, student_message=message)
-    state.llm_calls += 1
-    reply = _guarded_reply(state, directive, reply, student_message=message)
-
+    student_item = HistoryItem(role="student", text=message, label=assessment.label,
+                               level=new_level, verified=verified)
     tutor_item = HistoryItem(role="tutor", text=reply.message, level=new_level, plan=reply.plan)
+    state.history.append(student_item)
     state.history.append(tutor_item)
     store.save(state)
     return state, tutor_item
@@ -196,6 +231,7 @@ def teacher_view(session_id: str) -> dict:
         "level": state.ladder_level,
         "stuck_count": state.stuck_count,
         "llm_calls": state.llm_calls,
+        "calls": state.calls,
         "history": [
             {"role": h.role, "text": h.text, "label": h.label, "level": h.level,
             "verified": h.verified, "plan": h.plan.model_dump() if h.plan else None}

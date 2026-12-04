@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ.setdefault("LLM_CACHE", "1")  # reuse cached responses; never burns live quota by default
 
 from app.image_prep import orient, prepare_images  # noqa: E402
-from app.llm.client import LLMError  # noqa: E402
+from app.llm.client import LLMError, record_calls  # noqa: E402
 from app.pipeline.analyse import analyse  # noqa: E402
 from app.pipeline.transcriber import transcribe  # noqa: E402
 
@@ -40,9 +40,10 @@ def run_case(case: dict) -> dict:
     images = prepare_images(question, working)
 
     start = time.time()
-    transcript = transcribe(images, case["mode"], case.get("typed_question"))
-    images, transcript = orient(images, transcript)
-    analysis = analyse(transcript, images)
+    with record_calls() as log:
+        transcript = transcribe(images, case["mode"], case.get("typed_question"))
+        images, transcript = orient(images, transcript)
+        analysis = analyse(transcript, images)
     elapsed = time.time() - start
 
     sympy_idx = None
@@ -65,6 +66,7 @@ def run_case(case: dict) -> dict:
         "sympy_idx": sympy_idx if sympy_idx is not None else -1,
         "ai_idx": ai_idx if ai_idx is not None else -1,
         "seconds": elapsed,
+        "calls": log,  # for reporting which model (or cache) answered each task
     }
 
 
@@ -115,7 +117,17 @@ def main():
             time.sleep(args.sleep)
 
     print_table(rows)
+    print_call_summary(rows)
     write_results_md(rows)
+
+
+def print_call_summary(rows):
+    print("\nMODEL CALLS:")
+    for r in rows:
+        for call in r.get("calls") or []:
+            tag = "cache" if call["cached"] else call["model"]
+            fallback_note = f" (fell back from: {', '.join(call['fallbacks'])})" if call["fallbacks"] else ""
+            print(f"  [{r['id']:<20}] {call['task']:<12} {tag:<22} {call['seconds']:.1f}s{fallback_note}")
 
 
 def print_table(rows):

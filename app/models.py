@@ -147,3 +147,4 @@ class SessionState(BaseModel):
     stuck_count: int = 0
     history: List[HistoryItem] = []
     llm_calls: int = 0
+    calls: List[dict] = []        # per-call log: task, model, seconds, cached, fallbacks, stage

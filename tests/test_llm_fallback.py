@@ -10,6 +10,7 @@ for how `ClientError`/`ServerError` wrap the raw API response JSON).
 
 import time
 
+import httpx
 import pytest
 from google.genai import errors
 
@@ -83,6 +84,15 @@ def _not_found_error():
 
 def _bad_request_error():
     body = {"error": {"code": 400, "message": "Invalid value for request field.", "status": "INVALID_ARGUMENT"}}
+    return errors.ClientError(400, body, response=None)
+
+
+def _bad_request_with_not_found_wording():
+    """code 400, but the message happens to contain "not found" - must NOT be
+    reclassified as the permanent not_found case (that is for code 404, or a
+    message saying the model is "no longer available")."""
+    body = {"error": {"code": 400, "message": "The requested resource was not found in this context.",
+                      "status": "INVALID_ARGUMENT"}}
     return errors.ClientError(400, body, response=None)
 
 
@@ -198,6 +208,34 @@ def test_other_4xx_raises_immediately(monkeypatch):
         _call()
     assert fake.models.calls == ["m1"]
     assert "m1" not in client._unavailable
+
+
+# -- 6b. "not found" wording alone (not code 404) is not reclassified -------
+
+def test_400_with_not_found_wording_is_not_reclassified(monkeypatch):
+    fake, _ = _patch(monkeypatch, {"m1": [_bad_request_with_not_found_wording()]}, ["m1", "m2"])
+    with pytest.raises(client.LLMError):
+        _call()
+    assert fake.models.calls == ["m1"]
+    assert "m1" not in client._unavailable
+
+
+# -- 6c. network error (connect/timeout) -> next model, cooled down ---------
+
+def test_network_error_falls_back_to_next_model(monkeypatch):
+    fake, _ = _patch(monkeypatch, {"m1": [httpx.ConnectError("boom")], "m2": ['{"ok": 1}']}, ["m1", "m2"])
+    result = _call()
+    assert result == {"ok": 1}
+    assert "m1" in client._unavailable
+    deadline = client._unavailable["m1"]
+    assert time.monotonic() < deadline < time.monotonic() + 61
+
+
+def test_timeout_falls_back_to_next_model(monkeypatch):
+    fake, _ = _patch(monkeypatch, {"m1": [httpx.ReadTimeout("slow")], "m2": ['{"ok": 1}']}, ["m1", "m2"])
+    result = _call()
+    assert result == {"ok": 1}
+    assert "m1" in client._unavailable
 
 
 # -- 7. bad JSON then good JSON on the same model ---------------------------

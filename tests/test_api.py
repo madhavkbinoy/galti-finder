@@ -14,6 +14,7 @@ import app.pipeline.solver as solver
 import app.pipeline.transcriber as transcriber
 import app.tutor.assessor as assessor
 import app.tutor.responder as responder
+from app.llm.client import LLMError
 from app.main import app as fastapi_app
 from tests.fakes import fake_generate_json, leaking_reply
 
@@ -173,3 +174,47 @@ def test_teacher_view_reports_call_count_and_history(client):
     assert body["llm_calls"] > 0
     assert len(body["history"]) >= 3  # opening, student, tutor
     assert body["reference"]["final_answer"] == "x = 1/2, x = 3"
+
+
+def test_teacher_view_call_log_has_stages(client):
+    session_id = _upload(client)["session_id"]
+    _confirm(client, session_id)
+    client.post("/api/turn", json={"session_id": session_id, "message": "I checked it, it looks fine"})
+
+    body = client.get(f"/api/session/{session_id}/teacher").json()
+    stages = {call["stage"] for call in body["calls"]}
+    assert "upload" in stages
+    assert "confirm" in stages
+    assert "turn 1" in stages
+    assert all(call["model"] == "fake-model" for call in body["calls"])
+
+
+# --- mid-turn failure does not duplicate history ----------------------------
+
+def test_failed_turn_does_not_append_or_duplicate_history(client, monkeypatch):
+    session_id = _upload(client)["session_id"]
+    _confirm(client, session_id)
+
+    before = client.get(f"/api/session/{session_id}/teacher").json()["history"]
+
+    calls = {"count": 0}
+
+    def flaky_assess(task, variables, images=None, light=False):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise LLMError("simulated transient failure")
+        return fake_generate_json(task, variables, images, light)
+
+    monkeypatch.setattr(assessor, "generate_json", flaky_assess)
+
+    resp = client.post("/api/turn", json={"session_id": session_id, "message": "I checked it, it looks fine"})
+    assert resp.status_code == 502
+
+    after_failure = client.get(f"/api/session/{session_id}/teacher").json()["history"]
+    assert after_failure == before  # the failed attempt left no trace
+
+    resp2 = client.post("/api/turn", json={"session_id": session_id, "message": "I checked it, it looks fine"})
+    assert resp2.status_code == 200
+
+    after_retry = client.get(f"/api/session/{session_id}/teacher").json()["history"]
+    assert len(after_retry) == len(before) + 2  # exactly one student + one tutor item, not duplicated
