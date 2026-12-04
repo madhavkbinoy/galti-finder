@@ -2,14 +2,26 @@
 
 Prompts live in llm/prompts/<task>.txt and use $placeholders (string.Template),
 so the JSON examples inside them don't clash with Python's {} formatting.
+
+The free tier gives each model its own small daily quota, so a call walks a
+chain of models (app.config.settings.chain_for) instead of calling a single
+one: a model that is out of quota, overloaded or retired is skipped (for a
+while, or forever) and the next model in the chain is tried.
 """
 
+import hashlib
 import json
+import logging
+import os
+import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from string import Template
-from typing import Dict, List, Optional
+from typing import Dict, Iterator, List, Optional, Tuple
 
+import httpx
 from google import genai
 from google.genai import errors, types
 
@@ -17,13 +29,33 @@ from ..config import settings
 from ..models import TaggedImage
 
 PROMPTS_DIR = Path(__file__).parent / "prompts"
-RETRYABLE_CODES = {429, 500, 503}
+CACHE_DIR = Path(__file__).resolve().parent.parent.parent / ".cache" / "llm"
+
+logger = logging.getLogger("galti.llm")
 
 _client = None
+
+# model -> time.monotonic() deadline until which it is skipped; float("inf") = forever.
+_unavailable: Dict[str, float] = {}
+_unavailable_lock = threading.Lock()
+
+# Set only inside `record_calls()`; lets service.py show the teacher a call log
+# without every caller having to thread a logging list through.
+_call_log: "ContextVar[Optional[List[dict]]]" = ContextVar("_call_log", default=None)
 
 
 class LLMError(RuntimeError):
     pass
+
+
+class _ModelFailure(Exception):
+    """Internal: this model should be skipped for this call. `cooldown_until`
+    is the new `_unavailable` deadline, or None to not mark it unavailable at all."""
+
+    def __init__(self, reason: str, cooldown_until: Optional[float]):
+        super().__init__(reason)
+        self.reason = reason
+        self.cooldown_until = cooldown_until
 
 
 def _get_client():
@@ -31,7 +63,8 @@ def _get_client():
     if _client is None:
         if not settings.gemini_api_key:
             raise LLMError("GEMINI_API_KEY is not set. Copy .env.example to .env and add your key.")
-        _client = genai.Client(api_key=settings.gemini_api_key)
+        http_options = types.HttpOptions(timeout=settings.call_timeout_s * 1000)
+        _client = genai.Client(api_key=settings.gemini_api_key, http_options=http_options)
     return _client
 
 
@@ -53,26 +86,187 @@ def _parse_json(text: str) -> dict:
     return json.loads(text)
 
 
-def generate_json(task: str, variables: Dict[str, str], images: Optional[List[TaggedImage]] = None,
-                  light: bool = False) -> dict:
-    contents = []
-    for image in images or []:
-        contents.append(_image_label(image))
-        contents.append(types.Part.from_bytes(data=image.jpeg, mime_type="image/jpeg"))
-    contents.append(render_prompt(task, variables))
-    config = types.GenerateContentConfig(response_mime_type="application/json", temperature=0.2)
-    model = settings.light_model if light else settings.model
+def _cache_enabled() -> bool:
+    return os.environ.get("LLM_CACHE") == "1"
 
-    last_error = None
-    for attempt in range(settings.llm_retries):
+
+def _cache_key(chain: List[str], prompt: str, light: bool, images: Optional[List[TaggedImage]]) -> str:
+    """Hashes everything that determines the response, so a stale cache entry
+    can never be served for a changed prompt, chain or set of images. Keyed on
+    the whole chain (not one model) so a cached answer is reused whichever
+    model in the chain actually produced it."""
+    digest = hashlib.sha256()
+    digest.update(",".join(chain).encode())
+    digest.update(prompt.encode())
+    digest.update(b"light" if light else b"full")
+    for image in images or []:
+        digest.update(hashlib.sha256(image.jpeg).digest())
+    return digest.hexdigest()
+
+
+def _cache_path(key: str) -> Path:
+    return CACHE_DIR / f"{key}.json"
+
+
+# -- model availability -------------------------------------------------
+
+def _is_unavailable(model: str) -> bool:
+    with _unavailable_lock:
+        deadline = _unavailable.get(model)
+    return deadline is not None and deadline > time.monotonic()
+
+
+def _mark_unavailable(model: str, until: float) -> None:
+    with _unavailable_lock:
+        _unavailable[model] = until
+
+
+# -- error classification ------------------------------------------------
+
+def _error_detail_entries(exc: errors.APIError) -> List[dict]:
+    """google-genai stores the raw error response JSON on `exc.details`, which
+    may or may not be wrapped in an {"error": {...}} envelope depending on the
+    transport that raised it. Either way, Google's RESOURCE_EXHAUSTED errors
+    carry a "details" list with QuotaFailure/RetryInfo entries we need."""
+    payload = exc.details if isinstance(exc.details, dict) else {}
+    body = payload.get("error", payload) if isinstance(payload, dict) else {}
+    entries = body.get("details") if isinstance(body, dict) else None
+    return entries if isinstance(entries, list) else []
+
+
+def _is_daily_quota(exc: errors.APIError) -> bool:
+    for entry in _error_detail_entries(exc):
+        if not isinstance(entry, dict):
+            continue
+        for violation in entry.get("violations", []) or []:
+            if isinstance(violation, dict) and "PerDay" in str(violation.get("quotaId", "")):
+                return True
+    return False
+
+
+def _retry_delay_seconds(exc: errors.APIError, default: float) -> float:
+    for entry in _error_detail_entries(exc):
+        if isinstance(entry, dict) and "retryDelay" in entry:
+            try:
+                return float(str(entry["retryDelay"]).rstrip("s"))
+            except ValueError:
+                pass
+    return default
+
+
+def _classify(exc: errors.APIError) -> Tuple[str, float]:
+    """Returns (kind, retry_delay_seconds). kind is one of:
+    quota_day, quota_minute, unavailable, not_found, other."""
+    code = exc.code
+    status = (exc.status or "").upper()
+    message = (exc.message or "").lower()
+    if code == 429:
+        if _is_daily_quota(exc) or "per day" in message:
+            return "quota_day", _retry_delay_seconds(exc, default=3600.0)
+        return "quota_minute", _retry_delay_seconds(exc, default=5.0)
+    if code == 404 or "no longer available" in message or "not found" in message:
+        return "not_found", 0.0
+    if code in (500, 503) or status == "UNAVAILABLE":
+        return "unavailable", 0.0
+    return "other", 0.0
+
+
+# -- single-model call, with the same-model retries ----------------------
+
+def _call_model(model: str, contents: list, config) -> dict:
+    retried_quota = False
+    retried_json = False
+    while True:
         try:
             response = _get_client().models.generate_content(model=model, contents=contents, config=config)
             return _parse_json(response.text or "")
         except errors.APIError as exc:
-            if exc.code not in RETRYABLE_CODES:
-                raise LLMError(f"Gemini error {exc.code}: {exc.message}") from exc
-            last_error = exc
-        except json.JSONDecodeError as exc:
-            last_error = exc
-        time.sleep(2 ** (attempt + 1))
-    raise LLMError(f"Gemini failed after {settings.llm_retries} attempts: {last_error}")
+            kind, delay = _classify(exc)
+            if kind == "quota_day":
+                raise _ModelFailure(f"daily quota exhausted (retry in {delay:.0f}s)", time.monotonic() + delay)
+            if kind == "quota_minute":
+                if retried_quota:
+                    raise _ModelFailure("per-minute quota still exceeded", time.monotonic() + 60)
+                retried_quota = True
+                time.sleep(min(delay, 20))
+                continue
+            if kind == "unavailable":
+                raise _ModelFailure(f"{exc.code} {exc.status or ''}".strip(), time.monotonic() + 60)
+            if kind == "not_found":
+                raise _ModelFailure(f"{exc.code} not found", float("inf"))
+            raise LLMError(f"Gemini error {exc.code}: {exc.message}") from exc
+        except (httpx.TimeoutException, TimeoutError):
+            raise _ModelFailure("timeout", time.monotonic() + 60)
+        except json.JSONDecodeError:
+            if retried_json:
+                raise _ModelFailure("invalid JSON twice", None)
+            retried_json = True
+            continue
+
+
+# -- call log for the teacher view ---------------------------------------
+
+@contextmanager
+def record_calls() -> Iterator[List[dict]]:
+    """Inside this context, every generate_json call appends a log entry to
+    the returned list. Outside it, nothing is recorded (no-cost by default)."""
+    token = _call_log.set([])
+    try:
+        yield _call_log.get()
+    finally:
+        _call_log.reset(token)
+
+
+def _log_call(task: str, model: str, seconds: float, cached: bool, fallbacks: List[str]) -> None:
+    log = _call_log.get()
+    if log is not None:
+        log.append({"task": task, "model": model, "seconds": seconds, "cached": cached, "fallbacks": list(fallbacks)})
+
+
+# -- public API ------------------------------------------------------------
+
+def generate_json(task: str, variables: Dict[str, str], images: Optional[List[TaggedImage]] = None,
+                   light: bool = False) -> dict:
+    chain = settings.chain_for(task, light)
+    prompt = render_prompt(task, variables)
+
+    cache_path = None
+    if _cache_enabled():
+        cache_path = _cache_path(_cache_key(chain, prompt, light, images))
+        if cache_path.exists():
+            _log_call(task, model="cache", seconds=0.0, cached=True, fallbacks=[])
+            return json.loads(cache_path.read_text())
+
+    contents = []
+    for image in images or []:
+        contents.append(_image_label(image))
+        contents.append(types.Part.from_bytes(data=image.jpeg, mime_type="image/jpeg"))
+    contents.append(prompt)
+    config = types.GenerateContentConfig(response_mime_type="application/json", temperature=0.2)
+
+    start = time.monotonic()
+    fallbacks: List[str] = []
+    reasons: List[str] = []
+    for index, model in enumerate(chain):
+        if _is_unavailable(model):
+            fallbacks.append(model)
+            reasons.append(f"{model}: unavailable")
+            continue
+        try:
+            result = _call_model(model, contents, config)
+        except _ModelFailure as failure:
+            if failure.cooldown_until is not None:
+                _mark_unavailable(model, failure.cooldown_until)
+            fallbacks.append(model)
+            reasons.append(f"{model}: {failure.reason}")
+            next_model = chain[index + 1] if index + 1 < len(chain) else "no more models"
+            logger.warning("%s: %s %s, trying %s", task, model, failure.reason, next_model)
+            continue
+
+        if cache_path is not None:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            cache_path.write_text(json.dumps(result))
+        _log_call(task, model=model, seconds=time.monotonic() - start, cached=False, fallbacks=fallbacks)
+        return result
+
+    raise LLMError(f"All models for '{task}' are unavailable right now ({'; '.join(reasons)})")

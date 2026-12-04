@@ -398,6 +398,129 @@ Plain HTML/CSS/JS, no build step, no framework. KaTeX from jsDelivr (`katex.min.
 
 ---
 
+## Phase 2b: Fixes from review + real photos (do BEFORE Phase 3)
+
+### Context
+- The Gemini free tier allows only **20 requests/day per model** (quota resets on a rolling basis). Today's quota for the main model is used up. **No live Gemini calls in this work order.** Everything here is verified with unit tests and offline checks; live acceptance runs happen later.
+- The user supplied 6 real photos in `question and answer/` (never commit that folder). 4 of them are **sideways**: the paper was turned while the phone was upright, so EXIF rotation does not fix them.
+
+### 2b.1 Development response cache (`app/llm/client.py`)
+- When env `LLM_CACHE=1` (default off), `generate_json` stores each successful parsed response at `.cache/llm/<sha256>.json`, where the hash covers: model name, rendered prompt text, `light` flag, and the sha256 of every image's bytes in order. On a later identical call it returns the cached dict without calling Gemini.
+- Add `.cache/` and `question and answer/` to `.gitignore`. Add `LLM_CACHE=0` with a comment line to `.env.example` (do NOT touch `.env`).
+- `eval/run_eval.py`, `scripts/try_*.py` and `scripts/sim_chat.py` (phase 3) enable it by default via `os.environ.setdefault("LLM_CACHE", "1")` before importing `app` modules. The web app (`app/main.py`) never enables it.
+- Unit test with a monkeypatched fake client (no network): second identical call does not hit the client; a different prompt or image does.
+
+### 2b.2 Orientation (no extra AI call)
+- `transcribe.txt`: add a top-level output field `"rotations": {"<image id>": 0|90|180|270, ...}` = degrees **clockwise** each image must be rotated so its text reads upright, for every image provided. State clearly that `box_2d` values must be relative to the image **exactly as provided** (before any rotation).
+- `app/models.py`: `Transcript.rotations: Dict[str, int] = {}`.
+- `transcriber.py`: parse `rotations` (keep only image ids that exist and values in {0, 90, 180, 270}; else 0) into the transcript. Boxes stay in as-provided coordinates.
+- `app/image_prep.py`: add pure functions
+  - `rotate_box(box, degrees_cw) -> box` for normalised `[ymin, xmin, ymax, xmax]` (0–1000):
+    - 90: `[xmin, 1000-ymax, xmax, 1000-ymin]`
+    - 180: `[1000-ymax, 1000-xmax, 1000-ymin, 1000-xmin]`
+    - 270: `[1000-xmax, ymin, 1000-xmin, ymax]`
+  - `rotate_image(image: TaggedImage, degrees_cw) -> TaggedImage` (PIL `transpose` with ROTATE_270 for 90° cw, ROTATE_180, ROTATE_90 for 270° cw; re-encode JPEG; swap width/height for 90/270).
+  - `orient(images, transcript, overrides: Optional[Dict[str, int]] = None) -> Tuple[List[TaggedImage], Transcript]`: applies `transcript.rotations` (or `overrides`, used later by a manual Rotate button) to images and to the boxes of lines on those images; returns the upright images and a transcript whose boxes match them and whose `rotations` are all reset to 0.
+- Callers: `scripts/try_transcribe.py`, `scripts/try_analyse.py`, `eval/run_eval.py` call `orient` right after `transcribe`, then use the returned images for everything after (drawing, analyse). Phase 3 `service.upload` does the same.
+- Tests `tests/test_orientation.py`: `rotate_box` for each angle (including that 4× 90° returns the original box, and that a box's centre maps correctly), `rotate_image` dimensions, and `orient` on a synthetic image with a known box (draw a black rectangle at a known box, rotate the image 90° ccw with PIL to simulate a sideways photo, give the transcript rotation 90 and the as-provided box, check the returned box covers the black rectangle in the returned image within 3%).
+
+### 2b.3 Restatement rule fix (`transcribe.txt`)
+Replace the `is_question_restatement` guidance with: true **only** for a line that copies the question's *statement* (typically starting with "Q.", "Question", "Solve", "Prove", "Find", "Evaluate", or the full question sentence). A line that begins the working is a step even if it repeats the question's maths: e.g. "LHS = (sin A + cos A)^2", or writing the expression to be evaluated as the first link of a chain. When unsure, it is a step (false).
+
+### 2b.4 Real samples
+- Create `samples/real/` with **downscaled copies** (longest side 1600 px, EXIF-transposed, JPEG quality 85) of the user's photos, named by content:
+  - `q1_linear_same_page.jpg` ← `question and answer/qna not separate/IMG_5044.JPG` (Solve 3(x − 2) = 2x + 5; error: 3x − 2 instead of 3x − 6)
+  - `q2_quadratic_question.jpg` ← `question and answer/qna separate/q1/IMG_5045.JPG`, `q2_quadratic_w1.jpg` ← `.../q1 answer/IMG_5046.JPG` (Solve 2x² = 6x; error: divides by x, loses x = 0)
+  - `q3_ap_question.jpg` ← `.../q2/IMG_5047.JPG`, `q3_ap_w1.jpg` ← `.../q2 answer/IMG_5048.JPG` (sum of first 15 terms of AP 2, 5, 8; **fully correct**, 345)
+  - `q4_trig_same_page.jpg` ← `question and answer/qna not separate/IMG_5049.JPG` (Evaluate 2 sin 30 + 3 tan 45 − cos 60; error: uses sin 30 = √3/2)
+  - Do not rotate them to upright: the sideways ones must stay sideways (they test 2b.2).
+  - Write the copies with a small script `scripts/import_real_samples.py` (re-runnable).
+- `eval/cases.json`: add an optional field `expected_line_contains` (list of alternative substrings; a prediction is correct if the predicted line's `written` text, normalised by removing spaces and lowercasing, contains any normalised alternative). Use it for the real cases, because line numbering depends on which lines the transcriber treats as restatements:
+  - real_q1: mode same_page, expected_line 1, contains `["3x-2"]`
+  - real_q2: mode photo, expected_line 2, contains `["2x=6"]`
+  - real_q3: mode photo, expected_line -1
+  - real_q4: mode same_page, contains `["√3/2", "sqrt(3)/2", "√3"]` (expected_line: null)
+  - Also add `expected_line_contains` to `identity_same_page`: `["sin^2a+cos^2a", "sin²a+cos²a"]`.
+- `run_eval.py`: scoring uses `expected_line_contains` when present (and `-1` cases still mean "predicted no error"); add a `--source synthetic|real|all` filter (default all).
+
+### Phase 2b acceptance (offline only)
+1. `pytest -q tests` passes (all old + new tests).
+2. `python scripts/import_real_samples.py` creates the 6 files; view them with the Read tool to confirm content and that sideways ones are still sideways.
+3. `python -c "import app.pipeline.transcriber, app.image_prep, eval.run_eval"`-style import checks succeed; `eval/run_eval.py --help` works.
+4. **No live Gemini calls.**
+
+---
+
+## Phase 3 note (quota)
+Implement Phase 3 exactly as specified above, but **do not make live Gemini calls** unless the work order explicitly allows it. Verify with unit tests (state machine, verification, leak guard, store) and with FastAPI's `TestClient` using a **monkeypatched fake** for `app.llm.client.generate_json` that returns canned JSON per task name (`transcribe`, `solve`, `diagnose`, `assess`, `reply`), modelled on the real quadratic sample. Put that fake in `tests/fakes.py` and use it in `tests/test_api.py` to cover: upload → confirm → quick-student turns reaching `done`, confused turns climbing the ladder, a leaking reply triggering one regenerate and then the language fallback, 400 on bad input, 404 on unknown session. `scripts/sim_chat.py` must exist and work, but its live acceptance runs are deferred.
+
+---
+
+## Phase 2c: Model fallback chains (free tier, no billing)
+
+### Why
+The free tier gives each model its own small daily quota (~20 requests/day; confirmed for gemini-3.5-flash, which Google serves as gemini-3.6-flash). The user will not enable billing. So every AI task gets an **ordered chain of models**, each task starts on a different model so quotas drain in parallel, and the client falls back automatically.
+
+Probe results (2026-12-04): working: gemini-3-flash-preview (2.3 s), gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-3.1-flash-lite-preview, gemini-flash-lite-latest; gemini-3.5-flash = quota used today; gemini-3.7-flash = 503 overloaded; gemini-2.5-* = 404 for new users; pro models = 0/day.
+
+### 2c.1 `app/config.py`
+Replace `model` / `light_model` with chains (keep the dataclass style):
+```python
+HEAVY = ["gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.7-flash", "gemini-3.5-flash-lite"]
+DEFAULT_CHAINS = {
+    "transcribe": HEAVY,
+    "diagnose":   HEAVY,
+    "solve":      ["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.7-flash", "gemini-3.5-flash-lite"],
+    "assess":     ["gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-3.1-flash-lite-preview", "gemini-3.5-flash-lite"],
+    "reply":      ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite-preview", "gemini-flash-lite-latest", "gemini-3-flash-preview"],
+}
+```
+- `settings.chains: Dict[str, List[str]]`. Each chain can be overridden by env `GEMINI_CHAIN_<TASK>` (comma-separated, e.g. `GEMINI_CHAIN_REPLY=gemini-3.1-flash-lite,gemini-3-flash-preview`).
+- `settings.chain_for(task, light=False)`: the task's chain; unknown task → `assess` chain if `light` else `HEAVY`.
+- `settings.call_timeout_s = 90`.
+- Update `.env.example`: remove `GEMINI_MODEL` / `GEMINI_LIGHT_MODEL`, add a commented example of one `GEMINI_CHAIN_` override. Do NOT edit `.env`. Grep the repo for `settings.model` / `settings.light_model` / `GEMINI_MODEL` and update every use.
+
+### 2c.2 `app/llm/client.py`
+Keep the public signature `generate_json(task, variables, images=None, light=False) -> dict` (the `light` flag now only matters for unknown tasks). Keep the existing dev cache, but key it on the **task chain** (all model names joined) instead of the single model, so a cached answer is reused whichever model produced it.
+
+Per call, walk `settings.chain_for(task, light)`:
+- Skip models in the module-level `_unavailable: Dict[str, float]` (model → `time.monotonic()` until which to skip; `float("inf")` = permanently). Guard it with a `threading.Lock`.
+- Classify `google.genai.errors.APIError` (use `exc.code`, `exc.status`, `exc.message`, and `exc.details` / the response JSON, defensively, since fields vary):
+  - **429 daily quota** (any `quotaId` containing `PerDay`, or the message mentions "per day"): mark unavailable until now + `retryDelay` from the `RetryInfo` detail (e.g. `"2867s"`), default 3600 s; log a warning; **next model**.
+  - **429 other** (per-minute): sleep `min(retryDelay or 5, 20)` seconds, retry the **same** model once; if it is still 429, treat it as unavailable for 60 s and go to the next model.
+  - **503 / 500 / UNAVAILABLE / timeouts** (also `httpx`/`TimeoutError`-type exceptions): next model (mark unavailable for 60 s).
+  - **404**, or a message containing "no longer available" / "not found": mark permanently unavailable; next model.
+  - **any other 4xx**: raise `LLMError` immediately (it's our bug, falling back won't help).
+  - `json.JSONDecodeError`: retry the same model once, then the next model.
+- The genai client is created with `http_options=types.HttpOptions(timeout=settings.call_timeout_s * 1000)`.
+- If every model fails: `LLMError(f"All models for '{task}' are unavailable right now ({reasons})")`.
+- Log each fallback with `logging.getLogger("galti.llm").warning("<task>: <model> <reason>, trying <next>")`.
+
+**Call log for the teacher view:** a `contextvars.ContextVar` holding an optional list. Provide
+```python
+@contextmanager
+def record_calls() -> Iterator[List[dict]]: ...
+```
+Inside the context, each `generate_json` appends `{"task", "model", "seconds", "cached": bool, "fallbacks": [model names skipped or failed]}`. Outside a context nothing is recorded. (Phase 3/4 will use this in `service.py` and the teacher view; do not edit service.py yourself.)
+
+### 2c.3 Tests: `tests/test_llm_fallback.py` (no network)
+Monkeypatch `client._get_client` to return a fake whose `models.generate_content(model=..., ...)` behaves per a scripted dict model → list of outcomes (an exception to raise or a JSON string to return), and monkeypatch `time.sleep` to a no-op. Build realistic `errors.ClientError` / `errors.ServerError` instances (look at how google-genai constructs them: `ClientError(code, response_json, response=None)`), including a 429 body with `details` containing `quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier"` and a `RetryInfo` with `retryDelay: "2867s"`. Reset `_unavailable` between tests. Cover:
+1. Daily 429 on the first model → answer comes from the second model; the first is now in `_unavailable`.
+2. A second call skips the exhausted model without calling it (assert the fake was not called for it).
+3. Per-minute 429 then success → same model retried, sleep called once.
+4. 503 → next model.
+5. 404 → next model, marked permanently.
+6. 400 (other) → `LLMError` raised, no fallback.
+7. Bad JSON then good JSON on the same model → succeeds without fallback.
+8. All models fail → `LLMError` naming the task.
+9. `record_calls()` captures the model that answered and the fallbacks; nothing recorded outside the context.
+10. Cache: with `LLM_CACHE=1` and a tmp cache dir, a second identical call returns without touching the fake, even if the first answer came from a fallback model.
+
+### Phase 2c acceptance
+`pytest -q tests` fully passes. **No live calls.** Report the final default chains and anything in the error objects that didn't match the expected shape.
+
+---
+
 ## Phase 5 (after review, not delegated yet)
 
 FERMAT subset + user's real photos in `eval/cases.json`, README (setup, approach, results table, credits), demo recording, push.

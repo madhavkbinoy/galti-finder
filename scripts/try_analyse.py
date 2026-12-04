@@ -11,6 +11,7 @@ Annotated images are written to out/ (git-ignored).
 
 import argparse
 import io
+import os
 import sys
 import time
 from pathlib import Path
@@ -18,8 +19,9 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+os.environ.setdefault("LLM_CACHE", "1")  # reuse cached responses; never burns live quota by default
 
-from app.image_prep import prepare_images  # noqa: E402
+from app.image_prep import orient, prepare_images  # noqa: E402
 from app.pipeline.analyse import analyse  # noqa: E402
 from app.pipeline.transcriber import transcribe  # noqa: E402
 
@@ -41,6 +43,7 @@ def main():
     t0 = time.time()
     transcript = transcribe(images, args.mode, args.typed)
     t1 = time.time()
+    images, transcript = orient(images, transcript)
     analysis = analyse(transcript, images)
     t2 = time.time()
 

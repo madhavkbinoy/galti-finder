@@ -6,3 +6,6 @@ __pycache__/
 out/
 .vscode/
 *.pdf
+.cache/
+question and answer/
+samples/real/

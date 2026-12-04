@@ -1,6 +1,6 @@
 """Shared data shapes. Every module passes these, never loose dicts."""
 
-from typing import List, Literal, Optional
+from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -39,6 +39,7 @@ class Transcript(BaseModel):
     question_source: QuestionMode
     has_diagram: bool = False
     diagram_description: Optional[str] = None
+    rotations: Dict[str, int] = {}             # image id -> degrees clockwise to upright, as read (pre-orient)
     lines: List[Line] = []
 
 
@@ -84,3 +85,65 @@ class Analysis(BaseModel):
     reference: Reference
     diagnosis: Diagnosis
     location: ErrorLocation
+
+
+# correct      - their maths/explanation checks out
+# incorrect    - still wrong
+# confused     - they said they don't understand
+# question     - they asked something, rather than attempting the step
+# off_topic    - unrelated to the maths
+# wants_answer - they asked for the final answer outright
+Label = Literal["correct", "incorrect", "confused", "question", "off_topic", "wants_answer"]
+Phase = Literal["awaiting_confirm", "fix_line", "finish", "explain", "done"]
+Language = Literal["English", "Hindi", "Hinglish"]
+
+
+class Assessment(BaseModel):
+    label: Label
+    student_math_sympy: Optional[str] = None
+    student_math_kind: LineKind = "reasoning"
+    note: str = ""                       # short phrase on what they think
+
+
+class Directive(BaseModel):
+    level: int
+    phase: Phase
+    situation: str                       # key into SITUATIONS (tutor/state_machine.py)
+    allow_corrected_step: bool = False
+
+
+class Plan(BaseModel):
+    error_type: str = ""
+    strategy: str = ""
+    intention: str = ""
+
+
+class TutorReply(BaseModel):
+    plan: Plan
+    message: str
+
+
+class HistoryItem(BaseModel):
+    role: Literal["tutor", "student"]
+    text: str
+    label: Optional[str] = None
+    level: Optional[int] = None
+    verified: Optional[bool] = None
+    plan: Optional[Plan] = None
+
+
+class SessionState(BaseModel):
+    id: str
+    language: Language = "English"
+    mode: QuestionMode
+    images: List[TaggedImage]
+    student_question: Optional[str] = None
+    transcript: Transcript
+    reference: Optional[Reference] = None
+    diagnosis: Optional[Diagnosis] = None
+    location: Optional[ErrorLocation] = None
+    phase: Phase = "awaiting_confirm"
+    ladder_level: int = 0
+    stuck_count: int = 0
+    history: List[HistoryItem] = []
+    llm_calls: int = 0

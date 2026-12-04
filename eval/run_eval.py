@@ -7,13 +7,15 @@ Usage:
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+os.environ.setdefault("LLM_CACHE", "1")  # reuse cached responses; never burns live quota by default
 
-from app.image_prep import prepare_images  # noqa: E402
+from app.image_prep import orient, prepare_images  # noqa: E402
 from app.llm.client import LLMError  # noqa: E402
 from app.pipeline.analyse import analyse  # noqa: E402
 from app.pipeline.transcriber import transcribe  # noqa: E402
@@ -28,6 +30,10 @@ def _is_quota_error(exc: Exception) -> bool:
     return isinstance(exc, LLMError) and ("429" in str(exc) or "RESOURCE_EXHAUSTED" in str(exc))
 
 
+def _normalise_text(text: str) -> str:
+    return text.replace(" ", "").lower()
+
+
 def run_case(case: dict) -> dict:
     question = (ROOT / case["question_image"]).read_bytes() if case.get("question_image") else None
     working = [(ROOT / p).read_bytes() for p in case["working_images"]]
@@ -35,6 +41,7 @@ def run_case(case: dict) -> dict:
 
     start = time.time()
     transcript = transcribe(images, case["mode"], case.get("typed_question"))
+    images, transcript = orient(images, transcript)
     analysis = analyse(transcript, images)
     elapsed = time.time() - start
 
@@ -45,8 +52,14 @@ def run_case(case: dict) -> dict:
             break
     ai_idx = analysis.diagnosis.first_error_line if analysis.diagnosis.first_error_line >= 1 else None
 
+    predicted_line = analysis.location.line if analysis.location.line is not None else -1
+    predicted_text = None
+    if predicted_line != -1:
+        predicted_text = analysis.transcript.lines[predicted_line - 1].written
+
     return {
-        "predicted_line": analysis.location.line if analysis.location.line is not None else -1,
+        "predicted_line": predicted_line,
+        "predicted_text": predicted_text,
         "mode": analysis.location.mode,
         "source": analysis.location.source,
         "sympy_idx": sympy_idx if sympy_idx is not None else -1,
@@ -55,22 +68,40 @@ def run_case(case: dict) -> dict:
     }
 
 
+def is_correct(case: dict, result: dict) -> bool:
+    """expected_line_contains scores real photos, where line numbering shifts
+    with how the transcriber treats restatements; expected_line scores the
+    rest by exact index."""
+    alternatives = case.get("expected_line_contains")
+    if alternatives:
+        if result["predicted_line"] == -1:
+            return case["expected_line"] == -1
+        if not result["predicted_text"]:
+            return False
+        text = _normalise_text(result["predicted_text"])
+        return any(_normalise_text(alt) in text for alt in alternatives)
+    return result["predicted_line"] == case["expected_line"]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--only", nargs="+", help="only run these case ids")
     parser.add_argument("--sleep", type=float, default=5.0, help="seconds to sleep between cases")
+    parser.add_argument("--source", choices=["synthetic", "real", "all"], default="all")
     args = parser.parse_args()
 
     cases = json.loads(CASES_FILE.read_text())
     if args.only:
         cases = [c for c in cases if c["id"] in args.only]
+    if args.source != "all":
+        cases = [c for c in cases if c.get("source") == args.source]
 
     rows = []
     for i, case in enumerate(cases):
         print(f"[{i + 1}/{len(cases)}] running {case['id']} ...", flush=True)
         try:
             result = run_case(case)
-            correct = result["predicted_line"] == case["expected_line"]
+            correct = is_correct(case, result)
             rows.append({"id": case["id"], "expected": case["expected_line"], "error": None,
                         "correct": correct, **result})
         except Exception as exc:  # keep going; record the failure
@@ -92,12 +123,13 @@ def print_table(rows):
     print("\n" + header)
     print("-" * len(header))
     for r in rows:
+        expected = "?" if r["expected"] is None else r["expected"]
         if r["error"]:
             label = "QUOTA" if r.get("quota") else "ERROR"
-            print(f"{r['id']:<20} {r['expected']:>8} {label}: {r['error']}")
+            print(f"{r['id']:<20} {expected!s:>8} {label}: {r['error']}")
             continue
         mark = "yes" if r["correct"] else "NO"
-        print(f"{r['id']:<20} {r['expected']:>8} {r['predicted_line']:>9} {r['mode']:<14} {r['source']:<7} "
+        print(f"{r['id']:<20} {expected!s:>8} {r['predicted_line']:>9} {r['mode']:<14} {r['source']:<7} "
               f"{r['sympy_idx']:>6} {r['ai_idx']:>4} {r['seconds']:>6.1f}  {mark}")
 
 

@@ -1,0 +1,37 @@
+"""The five-level hint ladder. Pure data: no AI, no state.
+
+Each level escalates how much the tutor gives away. Level 4 is the only one
+allowed to show the corrected line; see state_machine.allow_corrected_step.
+"""
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Level:
+    level: int
+    name: str
+    move: str                # Probing | Focus | Telling
+    instruction: str         # written to the responder prompt; {n}/{n-1} are substituted
+
+
+LEVELS = [
+    Level(0, "Point", "Probing",
+          "Point at line {n} (it is circled on their page). Ask them to compare it with the line before, "
+          "or to check it by reversing the step (e.g. multiply the bracket back out). "
+          "Do not say what the mistake is."),
+    Level(1, "Why", "Focus",
+          "Ask ONE question about the specific rule or concept involved in line {n}, so that answering it "
+          "reveals the mistake. Do not state the rule."),
+    Level(2, "Parallel example", "Probing",
+          "Show a tiny worked example of the SAME concept with different, simpler numbers (not from their "
+          "question), then ask them to do the same to their line {n}."),
+    Level(3, "What", "Focus",
+          "Tell them exactly which operation to perform on line {n-1} to get a correct line {n} "
+          "(e.g. \"take -1 out of -x + 3\"), but not the resulting line."),
+    Level(4, "Fix the step", "Telling",
+          "Show the corrected line {n} (given below), explain in one sentence why it is correct, then ask "
+          "them to carry on to the end themselves."),
+]
+
+MAX_LEVEL = 4

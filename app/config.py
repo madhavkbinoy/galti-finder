@@ -3,25 +3,52 @@
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Dict, List
 
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
 
+# The free tier gives each model its own small daily quota, so every task gets
+# an ordered chain of models to fall back through, and different tasks start
+# on different models so the quotas drain in parallel rather than together.
+HEAVY = ["gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.7-flash", "gemini-3.5-flash-lite"]
+DEFAULT_CHAINS = {
+    "transcribe": HEAVY,
+    "diagnose":   HEAVY,
+    "solve":      ["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.7-flash", "gemini-3.5-flash-lite"],
+    "assess":     ["gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-3.1-flash-lite-preview", "gemini-3.5-flash-lite"],
+    "reply":      ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite-preview", "gemini-flash-lite-latest", "gemini-3-flash-preview"],
+}
+
+
+def _load_chains() -> Dict[str, List[str]]:
+    """Each task's chain can be overridden with GEMINI_CHAIN_<TASK>=model,model,..."""
+    chains = {}
+    for task, default_chain in DEFAULT_CHAINS.items():
+        override = os.getenv(f"GEMINI_CHAIN_{task.upper()}")
+        chains[task] = [name.strip() for name in override.split(",")] if override else list(default_chain)
+    return chains
+
 
 @dataclass(frozen=True)
 class Settings:
     gemini_api_key: str
-    model: str            # reading, solving, diagnosing, tutoring
-    light_model: str      # small classification calls
+    chains: Dict[str, List[str]]
     max_working_pages: int = 3
     image_max_side: int = 1600
-    llm_retries: int = 3
+    call_timeout_s: int = 90
+
+    def chain_for(self, task: str, light: bool = False) -> List[str]:
+        """The model chain for a task; an unknown task falls back to the
+        light (assess) chain or the full HEAVY chain."""
+        if task in self.chains:
+            return self.chains[task]
+        return self.chains["assess"] if light else HEAVY
 
 
 settings = Settings(
     gemini_api_key=os.getenv("GEMINI_API_KEY", ""),
-    model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash"),
-    light_model=os.getenv("GEMINI_LIGHT_MODEL", "gemini-3.5-flash-lite"),
+    chains=_load_chains(),
 )

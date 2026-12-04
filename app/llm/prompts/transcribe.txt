@@ -19,8 +19,8 @@ If a symbol is unclear, choose the reading that matches the pen strokes, not the
   - "reasoning": words, reasons, "Let x be ...", "∴" statements, labels, or anything else
 - "sympy": the line in SymPy syntax (rules below), or null when kind is "reasoning"
 - "image_id": the working image the line is on ("w1", "w2", ...)
-- "box_2d": the bounding box of that line on its image, [ymin, xmin, ymax, xmax], integers normalised to 0-1000
-- "is_question_restatement": true only if the line just copies the question instead of doing a step
+- "box_2d": the bounding box of that line on its image, [ymin, xmin, ymax, xmax], integers normalised to 0-1000, relative to the image EXACTLY AS PROVIDED (do not account for any rotation; see "rotations" below)
+- "is_question_restatement": true ONLY for a line that copies the question's statement - typically starting with "Q.", "Question", "Solve", "Prove", "Find", "Evaluate", or repeating the full question sentence. A line that begins the working is a step even if it repeats the question's maths, e.g. "LHS = (sin A + cos A)^2", or writing out the expression to be evaluated as the first link of a chain. When unsure, it is a step: false.
 
 Give one entry per step, top to bottom, continuing across pages. If one step wraps onto two physical lines, merge them and box both.
 
@@ -33,6 +33,10 @@ Give one entry per step, top to bottom, continuing across pages. If one step wra
 - Trigonometry: sin(A), cos(A), tan(A), sec(A), csc(A) for cosec, cot(A). Convert degrees: sin 30° becomes sin(pi/6).
 - Use the student's variable letters; Greek letters by name (θ becomes theta).
 
+## Orientation
+Photos are sometimes sideways: the student's phone was held upright but the notebook page was turned, so the text does not read left-to-right in the image as given. For EVERY image provided (question and working), report how many degrees it must be rotated CLOCKWISE for its text to read upright: one of 0, 90, 180, 270.
+IMPORTANT: every "box_2d" you return must stay relative to the image exactly as provided, BEFORE any rotation - do not pre-rotate boxes yourself.
+
 ## Output
 Return only this JSON:
 {
@@ -42,6 +46,7 @@ Return only this JSON:
   "question_kind": "equation | system | expression | arithmetic | reasoning",
   "has_diagram": false,
   "diagram_description": "a short description of any figure in the question, or null",
+  "rotations": {"q": 0, "w1": 90},
   "lines": [
     {"written": "...", "kind": "...", "sympy": "...", "image_id": "w1", "box_2d": [0, 0, 0, 0], "is_question_restatement": false}
   ]

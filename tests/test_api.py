@@ -1,0 +1,175 @@
+"""End-to-end API tests with ZERO network calls: app.llm.client.generate_json
+is monkeypatched with the canned fake in tests/fakes.py (BUILD_PLAN "Phase 3
+note (quota)"). Every module imports generate_json by name, so each one that
+calls it has to be patched individually.
+"""
+
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+import app.pipeline.diagnoser as diagnoser
+import app.pipeline.solver as solver
+import app.pipeline.transcriber as transcriber
+import app.tutor.assessor as assessor
+import app.tutor.responder as responder
+from app.main import app as fastapi_app
+from tests.fakes import fake_generate_json, leaking_reply
+
+SAMPLES = Path(__file__).resolve().parent.parent / "samples" / "synthetic"
+QUESTION = SAMPLES / "quadratic_question.jpg"
+WORKING = SAMPLES / "quadratic_w1.jpg"
+
+
+@pytest.fixture(autouse=True)
+def _fake_llm(monkeypatch):
+    for module in (transcriber, solver, diagnoser, assessor, responder):
+        monkeypatch.setattr(module, "generate_json", fake_generate_json)
+    yield
+
+
+@pytest.fixture
+def client():
+    return TestClient(fastapi_app)
+
+
+def _upload(client, mode="photo", language="English", question_text=None):
+    files = [("working_photos", ("w1.jpg", WORKING.read_bytes(), "image/jpeg"))]
+    if mode == "photo":
+        files.append(("question_photo", ("q.jpg", QUESTION.read_bytes(), "image/jpeg")))
+    data = {"question_mode": mode, "language": language}
+    if question_text is not None:
+        data["question_text"] = question_text
+    resp = client.post("/api/upload", data=data, files=files)
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+def _confirm(client, session_id):
+    resp = client.post("/api/confirm", json={"session_id": session_id, "question_text": None, "lines": []})
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+# --- upload + confirm --------------------------------------------------------
+
+def test_upload_returns_transcript_and_images(client):
+    body = _upload(client)
+    assert body["session_id"]
+    assert body["question"]["text"] == "Solve by factorisation: 2x^2 - 7x + 3 = 0"
+    assert len(body["lines"]) == 4
+    assert body["images"][0]["url"].startswith("data:image/jpeg;base64,")
+
+
+def test_confirm_locates_the_sign_slip_on_line_two(client):
+    session_id = _upload(client)["session_id"]
+    body = _confirm(client, session_id)
+    assert body["location"]["line"] == 2
+    assert body["location"]["mode"] == "tutor"
+    assert body["location"]["source"] == "agree"
+    assert body["phase"] == "fix_line"
+    assert body["level"] == 0
+    assert body["level_name"] == "Point"
+    assert body["message"]
+
+
+# --- quick student reaches done --------------------------------------------
+
+def test_quick_student_reaches_done_in_two_turns(client):
+    session_id = _upload(client)["session_id"]
+    _confirm(client, session_id)
+
+    turn1 = client.post("/api/turn", json={
+        "session_id": session_id,
+        "message": "oh wait it should be 2x(x - 3) - 1(x - 3) = 0",
+    }).json()
+    assert turn1["label"] == "correct"
+    assert turn1["verified"] is True
+    assert turn1["phase"] == "finish"
+    assert turn1["done"] is False
+
+    turn2 = client.post("/api/turn", json={
+        "session_id": session_id,
+        "message": "so x = 1/2 and x = 3",
+    }).json()
+    assert turn2["label"] == "correct"
+    assert turn2["verified"] is True
+    assert turn2["phase"] == "done"
+    assert turn2["done"] is True
+
+
+# --- confused student climbs the ladder -------------------------------------
+
+def test_confused_student_climbs_the_ladder_before_fixing(client):
+    session_id = _upload(client)["session_id"]
+    _confirm(client, session_id)
+
+    r1 = client.post("/api/turn", json={"session_id": session_id, "message": "I checked it, it looks fine"}).json()
+    assert r1["level"] == 1
+
+    r2 = client.post("/api/turn", json={"session_id": session_id, "message": "is it (x+3)?"}).json()
+    assert r2["level"] == 2
+
+    r3 = client.post("/api/turn", json={"session_id": session_id, "message": "just tell me the answer"}).json()
+    assert r3["label"] == "wants_answer"
+    assert r3["level"] == 3
+
+    r4 = client.post("/api/turn", json={
+        "session_id": session_id, "message": "2x(x - 3) - 1(x - 3) = 0",
+    }).json()
+    assert r4["phase"] == "finish"
+
+    r5 = client.post("/api/turn", json={"session_id": session_id, "message": "x = 1/2 and x = 3"}).json()
+    assert r5["done"] is True
+
+
+# --- leak guard: one regenerate, then the language fallback -----------------
+
+def test_leaking_reply_falls_back_to_the_safe_nudge(client, monkeypatch):
+    monkeypatch.setattr(responder, "generate_json", leaking_reply)
+    session_id = _upload(client)["session_id"]
+    body = _confirm(client, session_id)
+
+    # the fake always leaks, even on the regenerate attempt, so the opening
+    # message must be the safe generic fallback, not the leaking draft
+    assert "x=1/2" not in body["message"].replace(" ", "").lower()
+    assert "x=3" not in body["message"].replace(" ", "").lower()
+    assert "line 2" in body["message"]
+
+
+# --- errors ------------------------------------------------------------------
+
+def test_bad_question_mode_is_400(client):
+    files = [("working_photos", ("w1.jpg", WORKING.read_bytes(), "image/jpeg"))]
+    resp = client.post("/api/upload", data={"question_mode": "bogus"}, files=files)
+    assert resp.status_code == 400
+    assert "detail" in resp.json()
+
+
+def test_typed_mode_without_typed_text_is_400(client):
+    files = [("working_photos", ("w1.jpg", WORKING.read_bytes(), "image/jpeg"))]
+    resp = client.post("/api/upload", data={"question_mode": "typed"}, files=files)
+    assert resp.status_code == 400
+
+
+def test_unknown_session_on_turn_is_404(client):
+    resp = client.post("/api/turn", json={"session_id": "nope", "message": "hi"})
+    assert resp.status_code == 404
+
+
+def test_unknown_session_on_teacher_view_is_404(client):
+    resp = client.get("/api/session/nope/teacher")
+    assert resp.status_code == 404
+
+
+def test_teacher_view_reports_call_count_and_history(client):
+    session_id = _upload(client)["session_id"]
+    _confirm(client, session_id)
+    client.post("/api/turn", json={"session_id": session_id, "message": "I checked it, it looks fine"})
+
+    body = client.get(f"/api/session/{session_id}/teacher").json()
+    assert body["phase"] == "fix_line"
+    assert body["llm_calls"] > 0
+    assert len(body["history"]) >= 3  # opening, student, tutor
+    assert body["reference"]["final_answer"] == "x = 1/2, x = 3"

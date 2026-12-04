@@ -49,6 +49,18 @@ def _kind(value) -> str:
     return value if value in VALID_KINDS else "reasoning"
 
 
+VALID_ROTATIONS = {0, 90, 180, 270}
+
+
+def _clean_rotations(raw, image_ids) -> dict:
+    rotations = {}
+    for image_id, degrees in (raw or {}).items():
+        if image_id not in image_ids:
+            continue
+        rotations[image_id] = degrees if degrees in VALID_ROTATIONS else 0
+    return rotations
+
+
 def transcribe(images: List[TaggedImage], mode: QuestionMode, typed_question: Optional[str] = None) -> Transcript:
     if mode == "photo" and not any(img.role == "question" for img in images):
         raise TranscriptionError("Please add a photo of the question.")
@@ -83,6 +95,7 @@ def transcribe(images: List[TaggedImage], mode: QuestionMode, typed_question: Op
         raise TranscriptionError("I couldn't find any working in the photo. Is the right page uploaded?")
 
     question_text = typed_question.strip() if mode == "typed" else str(data.get("question_text") or "").strip()
+    all_ids = [img.id for img in images]
     return Transcript(
         question_text=question_text,
         question_sympy=data.get("question_sympy"),
@@ -90,5 +103,6 @@ def transcribe(images: List[TaggedImage], mode: QuestionMode, typed_question: Op
         question_source=mode,
         has_diagram=bool(data.get("has_diagram")),
         diagram_description=data.get("diagram_description"),
+        rotations=_clean_rotations(data.get("rotations"), all_ids),
         lines=lines,
     )

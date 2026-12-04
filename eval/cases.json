@@ -16,6 +16,7 @@
     "typed_question": null,
     "working_images": ["samples/synthetic/identity_same_page_w1.jpg"],
     "expected_line": 2,
+    "expected_line_contains": ["sin^2a+cos^2a", "sin²a+cos²a"],
     "expected_error": "(sinA + cosA)^2 expanded as sin^2A + cos^2A, dropping the cross term",
     "source": "synthetic"
   },
@@ -58,5 +59,48 @@
     "expected_line": 1,
     "expected_error": "tan 30 degrees ratio inverted: wrote 30/h instead of h/30",
     "source": "synthetic"
+  },
+  {
+    "id": "real_q1",
+    "mode": "same_page",
+    "question_image": null,
+    "typed_question": null,
+    "working_images": ["samples/real/q1_linear_same_page.jpg"],
+    "expected_line": 1,
+    "expected_line_contains": ["3x-2"],
+    "expected_error": "3(x-2) expanded as 3x-2 instead of 3x-6",
+    "source": "real"
+  },
+  {
+    "id": "real_q2",
+    "mode": "photo",
+    "question_image": "samples/real/q2_quadratic_question.jpg",
+    "typed_question": null,
+    "working_images": ["samples/real/q2_quadratic_w1.jpg"],
+    "expected_line": 2,
+    "expected_line_contains": ["2x=6"],
+    "expected_error": "divided both sides by x, losing the x = 0 root",
+    "source": "real"
+  },
+  {
+    "id": "real_q3",
+    "mode": "photo",
+    "question_image": "samples/real/q3_ap_question.jpg",
+    "typed_question": null,
+    "working_images": ["samples/real/q3_ap_w1.jpg"],
+    "expected_line": -1,
+    "expected_error": "fully correct, no error",
+    "source": "real"
+  },
+  {
+    "id": "real_q4",
+    "mode": "same_page",
+    "question_image": null,
+    "typed_question": null,
+    "working_images": ["samples/real/q4_trig_same_page.jpg"],
+    "expected_line": null,
+    "expected_line_contains": ["√3/2", "sqrt(3)/2", "√3"],
+    "expected_error": "used sin 30 = root3/2 instead of 1/2",
+    "source": "real"
   }
 ]

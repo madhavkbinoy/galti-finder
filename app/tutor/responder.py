@@ -1,0 +1,89 @@
+"""Call B: write the tutor's reply. The state machine decided *what* to do
+(the Directive); this call decides *how to say it*.
+"""
+
+from typing import List, Optional
+
+from ..llm.client import generate_json
+from ..models import Directive, Plan, SessionState, TaggedImage, TutorReply
+from .ladder import LEVELS
+from .state_machine import SITUATIONS
+
+SYMPY_MARK = {True: "✓", False: "✗", None: "?"}
+HISTORY_TURNS = 6
+
+
+def _prev_label(n: int) -> str:
+    return "the question" if n == 1 else str(n - 1)
+
+
+def _fill(text: str, n: Optional[int]) -> str:
+    if n is None:
+        return text.replace("{n-1}", "the question").replace("{n}", "the step in question")
+    return text.replace("{n-1}", _prev_label(n)).replace("{n}", str(n))
+
+
+def _format_lines(state: SessionState) -> str:
+    rows = []
+    for line in state.transcript.lines:
+        mark = SYMPY_MARK[line.sympy_ok]
+        rows.append(f"{mark} {line.index}. {line.written}")
+    return "\n".join(rows)
+
+
+def _format_history(state: SessionState) -> str:
+    recent = state.history[-HISTORY_TURNS:]
+    if not recent:
+        return "(none yet)"
+    return "\n".join(f"{'Tutor' if item.role == 'tutor' else 'Student'}: {item.text}" for item in recent)
+
+
+def _reply_images(state: SessionState) -> List[TaggedImage]:
+    images = [img for img in state.images if img.role == "working"]
+    if state.transcript.has_diagram and state.transcript.question_source == "photo":
+        question_image = next((img for img in state.images if img.id == "q"), None)
+        if question_image:
+            images.append(question_image)
+    return images
+
+
+def respond(state: SessionState, directive: Directive, student_message: Optional[str],
+           extra: str = "") -> TutorReply:
+    error_line_no = state.location.line if state.location and state.location.line else None
+    error_line = state.transcript.lines[error_line_no - 1].written if error_line_no else "(no error found)"
+    level = LEVELS[directive.level]
+    diagnosis = state.diagnosis
+
+    corrected_step = "(hidden: you must not reveal it)"
+    if directive.allow_corrected_step and diagnosis and diagnosis.corrected_step:
+        corrected_step = diagnosis.corrected_step
+
+    variables = {
+        "language": state.language,
+        "question": state.transcript.question_text,
+        "lines": _format_lines(state),
+        "error_line_no": str(error_line_no) if error_line_no else "-",
+        "error_line": error_line,
+        "error_description": diagnosis.error_description if diagnosis else "",
+        "correct_so_far": diagnosis.correct_so_far if diagnosis else "",
+        "corrected_step": corrected_step,
+        "takeaway": diagnosis.takeaway if diagnosis else "",
+        "level_name": level.name,
+        "level_instruction": _fill(level.instruction, error_line_no),
+        "situation_instruction": _fill(SITUATIONS[directive.situation], error_line_no),
+        "history": _format_history(state),
+        "student_message": student_message if student_message else "(none: this is your opening message)",
+        "student_question": state.student_question or "none",
+        "extra": extra,
+    }
+
+    data = generate_json("reply", variables, images=_reply_images(state) or None)
+
+    plan_data = data.get("plan") or {}
+    plan = Plan(
+        error_type=str(plan_data.get("error_type") or ""),
+        strategy=str(plan_data.get("strategy") or ""),
+        intention=str(plan_data.get("intention") or ""),
+    )
+    message = str(data.get("message") or "Let's take another careful look at this together.")
+    return TutorReply(plan=plan, message=message)
