@@ -174,3 +174,39 @@ def test_plain_equals_form_from_the_assessor_is_understood():
     state.last_good_sympy, state.last_good_kind = "2*(1/2) + 3*1 - 1/2", "expression"
     assert verify_progress(state, _assess("1 + 3 - 1/2 = 7/2", "arithmetic")) == "final"
     assert verify_progress(state, _assess("1 + 3 - 1/2 = 9/2", "arithmetic")) == "wrong"
+
+
+# --- several statements in one message (the real Q2 browser test) ---------
+
+def _q2_finish_state():
+    from app.models import Reference
+    lines = [
+        Line(index=1, written="2x^2 = 6x", sympy="Eq(2*x**2, 6*x)", kind="equation", image_id="w1"),
+        Line(index=2, written="2x = 6", sympy="Eq(2*x, 6)", kind="equation", image_id="w1"),
+        Line(index=3, written="x = 3", sympy="Eq(x, 3)", kind="equation", image_id="w1"),
+    ]
+    reference = Reference(final_answer="x = 0, x = 3", final_sympy="[Eq(x, 0), Eq(x, 3)]", final_kind="equation")
+    state = _state(lines, location_line=2, question_sympy="Eq(2*x**2, 6*x)", question_kind="equation",
+                   reference=reference)
+    state.last_good_sympy, state.last_good_kind = "Eq(2*x**2 - 6*x, 0)", "equation"
+    return state
+
+
+def test_working_then_answer_in_one_message_counts_as_final():
+    from app.tutor.verification import verify_progress
+    state = _q2_finish_state()
+    both = _assess("Eq(2*x*(x - 3), 0), [Eq(x, 0), Eq(x, 3)]")
+    assert verify_progress(state, both) == "final"
+
+
+def test_a_wrong_step_before_a_right_answer_is_not_final():
+    from app.tutor.verification import verify_progress
+    state = _q2_finish_state()
+    hidden_slip = _assess("Eq(2*x*(x + 3), 0), [Eq(x, 0), Eq(x, 3)]")
+    assert verify_progress(state, hidden_slip) != "final"
+
+
+def test_fix_followed_by_more_working_still_verifies_the_fix():
+    state = _q2_finish_state()
+    fix_and_more = _assess("Eq(2*x**2 - 6*x, 0), Eq(2*x*(x - 3), 0)")
+    assert verify_fix(state, fix_and_more) is True

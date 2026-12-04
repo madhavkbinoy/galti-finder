@@ -28,7 +28,8 @@ def verify_fix(state: SessionState, assessment: Assessment) -> Optional[bool]:
     if not state.location or not state.location.line:
         return None
     error_line = state.transcript.lines[state.location.line - 1]
-    student = parse_chain(assessment.student_math_sympy)
+    statements = _statements(assessment.student_math_sympy)
+    student = statements[0] if statements else None  # the fix; later ones carry on
     if student is None:
         return None
 
@@ -53,6 +54,16 @@ def verify_fix(state: SessionState, assessment: Assessment) -> Optional[bool]:
             return None
         return _same_value(reference, student)
     return follows(reference, ref_kind, student, assessment.student_math_kind)
+
+
+def _statements(text: Optional[str]) -> list:
+    """A student message can hold several maths statements in order, e.g.
+    "2x(x - 3) = 0, so x = 0 or x = 3" arrives as a tuple (working, answer).
+    A list is NOT split: [Eq(x, 0), Eq(x, 3)] is one statement of alternatives."""
+    parsed = parse_chain(text)
+    if parsed is None:
+        return []
+    return list(parsed) if isinstance(parsed, tuple) else [parsed]
 
 
 def _compact(text: Optional[str]) -> str:
@@ -121,7 +132,8 @@ def verify_final(state: SessionState, assessment: Assessment) -> Optional[bool]:
     if not state.reference or not state.reference.final_sympy:
         return None
     final = parse(state.reference.final_sympy)
-    student = parse_chain(assessment.student_math_sympy)
+    statements = _statements(assessment.student_math_sympy)
+    student = statements[-1] if statements else None  # their answer is the last statement
     if final is None or student is None:
         return None
 
@@ -151,6 +163,17 @@ def final_checkable(state: SessionState) -> bool:
     return bool(reference and reference.final_sympy and reference.final_kind != "reasoning")
 
 
+def _chain_holds(state: SessionState, steps: list) -> bool:
+    """Every intermediate statement must follow from the question (equations)
+    so a wrong step can't be hidden in front of a right final answer."""
+    question = parse(state.transcript.question_sympy)
+    kind = state.transcript.question_kind
+    for step in steps:
+        if question is not None and follows(question, kind, step, "equation") is False:
+            return False
+    return True
+
+
 def verify_progress(state: SessionState, assessment: Assessment) -> Optional[str]:
     """Where is the student now, mid-finish? "final" (reached and verified the
     final answer), "valid_step" (a correct step, but not the final answer yet),
@@ -158,11 +181,12 @@ def verify_progress(state: SessionState, assessment: Assessment) -> Optional[str
     check - the AI's label stands). On "valid_step" the caller (service.py)
     should remember the line as the new last_good_sympy/kind, so the next
     check in this phase builds on it rather than on the question."""
-    student = parse_chain(assessment.student_math_sympy)
-    if student is None:
+    statements = _statements(assessment.student_math_sympy)
+    if not statements:
         return None
+    student = statements[-1]
 
-    if verify_final(state, assessment) is True:
+    if verify_final(state, assessment) is True and _chain_holds(state, statements[:-1]):
         return "final"
 
     if state.last_good_sympy:

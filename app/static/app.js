@@ -163,6 +163,12 @@
     return canvas;
   }
 
+  /** An unrotated photo goes up as the original file (no second JPEG
+   * compression); a rotated one goes up as the canvas-rotated copy. */
+  function uploadBlob(slot) {
+    return slot.rotation === 0 ? slot.file : slot.blob || slot.file;
+  }
+
   function canvasToBlob(canvas) {
     return new Promise((resolve) => canvas.toBlob((b) => resolve(b), "image/jpeg", 0.9));
   }
@@ -439,10 +445,10 @@
     if (studentQuestion) form.append("student_question", studentQuestion);
     if (state.mode === "typed") form.append("question_text", typedQuestion);
     if (state.mode === "photo" && state.questionPhoto && state.questionPhoto.file) {
-      form.append("question_photo", state.questionPhoto.blob || state.questionPhoto.file, "question.jpg");
+      form.append("question_photo", uploadBlob(state.questionPhoto), "question.jpg");
     }
     workingSlots.forEach((slot, i) => {
-      form.append("working_photos", slot.blob || slot.file, `working-${i + 1}.jpg`);
+      form.append("working_photos", uploadBlob(slot), `working-${i + 1}.jpg`);
     });
 
     showProgress(["Reading your handwriting…", "Separating the question from your working…", "Lining up each step…"]);
@@ -747,6 +753,7 @@
     $("chat-input").disabled = true;
     $("chat-input").placeholder = "Tap the line you think went wrong";
     $("chat-send-btn").disabled = true;
+    $("spot-not-sure-btn").disabled = false;  // may still be disabled from a previous session
     renderSpotLines();
   }
 
@@ -759,6 +766,11 @@
     $("chat-send-btn").disabled = false;
   }
 
+  /** Transcribed lines use plain text like sqrt(3); KaTeX wants \sqrt{3}. */
+  function toTex(text) {
+    return text.replace(/sqrt\(([^()]*)\)/g, "\\sqrt{$1}");
+  }
+
   function renderSpotLines() {
     const container = $("spot-lines");
     container.innerHTML = "";
@@ -769,7 +781,7 @@
       btn.dataset.index = String(line.index);
       btn.innerHTML =
         `<span class="spot-line-number">Line ${line.index}:</span>` +
-        `<span class="spot-line-text">$${line.written}$</span>`;
+        `<span class="spot-line-text">$${toTex(line.written)}$</span>`;
       if (state.spotTried.includes(line.index)) {
         btn.classList.add("tried");
         btn.disabled = true;

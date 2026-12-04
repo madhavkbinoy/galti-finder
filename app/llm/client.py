@@ -97,6 +97,13 @@ def _parse_json(text: str) -> dict:
     return json.loads(text)
 
 
+def _cache_only_tasks() -> set:
+    """Dev safety switch: tasks listed in LLM_CACHE_ONLY_TASKS (e.g.
+    "transcribe,solve,diagnose") may only be answered from the cache, so a
+    test run can never spend the scarce heavy-model quota."""
+    return {t.strip() for t in os.environ.get("LLM_CACHE_ONLY_TASKS", "").split(",") if t.strip()}
+
+
 def _cache_enabled() -> bool:
     return os.environ.get("LLM_CACHE") == "1"
 
@@ -318,13 +325,18 @@ def generate_json(task: str, variables: Dict[str, str], images: Optional[List[Ta
             _log_call(task, model="cache", seconds=0.0, cached=True, fallbacks=[])
             usage.record_cache_hit(task)
             return json.loads(cache_path.read_text())
+        if task in _cache_only_tasks():
+            raise LLMError(f"'{task}' isn't cached and LLM_CACHE_ONLY_TASKS forbids a live call")
 
     contents = []
     for image in images or []:
         contents.append(_image_label(image))
         contents.append(types.Part.from_bytes(data=image.jpeg, mime_type="image/jpeg"))
     contents.append(prompt)
-    config = types.GenerateContentConfig(response_mime_type="application/json", temperature=0.2)
+    config = types.GenerateContentConfig(
+        response_mime_type="application/json", temperature=0.2,
+        http_options=types.HttpOptions(timeout=settings.timeout_for(task) * 1000),
+    )
 
     start = time.monotonic()
     fallbacks: List[str] = []

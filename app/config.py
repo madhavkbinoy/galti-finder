@@ -26,6 +26,10 @@ DEFAULT_CHAINS = {
 }
 
 
+# Seconds before a hung model is abandoned for the next one in the chain.
+QUICK_TASK_TIMEOUTS = {"assess": 20, "reply": 25}
+
+
 def _load_chains() -> Dict[str, List[str]]:
     """Each task's chain can be overridden with GEMINI_CHAIN_<TASK>=model,model,..."""
     chains = {}
@@ -42,6 +46,11 @@ class Settings:
     max_working_pages: int = 3
     image_max_side: int = 1600
     call_timeout_s: int = 90
+
+    def timeout_for(self, task: str) -> int:
+        """Short chat calls give up quickly on a hung model and fall back;
+        reading photos and diagnosing genuinely take longer."""
+        return QUICK_TASK_TIMEOUTS.get(task, self.call_timeout_s)
     # "Find it yourself first" (BUILD_PLAN "Phase 5b"): before revealing the
     # red box, the tutor asks the student to guess the broken line. A pure,
     # no-AI stage, but it changes the start of every session, so it ships
