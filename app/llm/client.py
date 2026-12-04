@@ -166,7 +166,7 @@ def _classify(exc: errors.APIError) -> Tuple[str, float]:
         return "quota_minute", _retry_delay_seconds(exc, default=5.0)
     if code == 404 or "no longer available" in message:
         return "not_found", 0.0
-    if code in (500, 503) or status == "UNAVAILABLE":
+    if (code and 500 <= code < 600) or status in ("UNAVAILABLE", "DEADLINE_EXCEEDED"):
         return "unavailable", 0.0
     return "other", 0.0
 

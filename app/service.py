@@ -8,7 +8,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Optional, Tuple
 
-from .image_prep import orient, prepare_images
+from .image_prep import prepare_images
 from .llm.client import record_calls
 from .models import HistoryItem, Language, QuestionMode, SessionState, TutorReply
 from .pipeline.analyse import analyse
@@ -52,7 +52,6 @@ def upload(question_mode: QuestionMode, language: Language, question_photo: Opti
 
     with record_calls() as log:
         transcript = transcribe(images, question_mode, question_text)
-    images, transcript = orient(images, transcript)
 
     state = SessionState(
         id=str(uuid.uuid4()), language=language, mode=question_mode, images=images,

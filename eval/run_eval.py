@@ -15,7 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ.setdefault("LLM_CACHE", "1")  # reuse cached responses; never burns live quota by default
 
-from app.image_prep import orient, prepare_images  # noqa: E402
+from app.image_prep import prepare_images, rotate_images  # noqa: E402
 from app.llm.client import LLMError, record_calls  # noqa: E402
 from app.pipeline.analyse import analyse  # noqa: E402
 from app.pipeline.transcriber import transcribe  # noqa: E402
@@ -38,11 +38,11 @@ def run_case(case: dict) -> dict:
     question = (ROOT / case["question_image"]).read_bytes() if case.get("question_image") else None
     working = [(ROOT / p).read_bytes() for p in case["working_images"]]
     images = prepare_images(question, working)
+    images = rotate_images(images, case.get("rotate") or {})  # simulates the browser's Rotate button
 
     start = time.time()
     with record_calls() as log:
         transcript = transcribe(images, case["mode"], case.get("typed_question"))
-        images, transcript = orient(images, transcript)
         analysis = analyse(transcript, images)
     elapsed = time.time() - start
 

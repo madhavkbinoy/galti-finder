@@ -6,13 +6,13 @@ upright, and every bounding box would land in the wrong place.
 """
 
 import io
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 from pillow_heif import register_heif_opener
 
 from .config import settings
-from .models import TaggedImage, Transcript
+from .models import TaggedImage
 
 register_heif_opener()  # iPhone photos are often HEIC
 
@@ -51,23 +51,13 @@ def prepare_images(question_photo: Optional[bytes], working_photos: List[bytes])
 
 # --- orientation --------------------------------------------------------------
 # Some photos are sideways: the phone was held upright but the notebook page was
-# turned, so EXIF carries no rotation and the pixels themselves need fixing.
-# Gemini reports this per image (see transcribe.txt); these functions make the
-# images upright and rewrite the boxes Gemini gave (relative to the as-sent
-# image) to match, so the browser and the pipeline always agree on pixels.
+# turned. There is no automatic fix for this: the student straightens the photo
+# themselves with a Rotate button on the upload screen (phase 4) before it is
+# ever sent to the server, so by the time `transcribe` sees an image it is
+# already upright. `rotate_image` is what that button calls; dev scripts and
+# eval cases use `rotate_images` to simulate pressing it on a sideways sample.
 
 ROTATE_TRANSPOSE = {90: Image.ROTATE_270, 180: Image.ROTATE_180, 270: Image.ROTATE_90}
-
-
-def rotate_box(box: List[int], degrees_cw: int) -> List[int]:
-    ymin, xmin, ymax, xmax = box
-    if degrees_cw == 90:
-        return [xmin, 1000 - ymax, xmax, 1000 - ymin]
-    if degrees_cw == 180:
-        return [1000 - ymax, 1000 - xmax, 1000 - ymin, 1000 - xmin]
-    if degrees_cw == 270:
-        return [1000 - xmax, ymin, 1000 - xmin, ymax]
-    return list(box)
 
 
 def rotate_image(image: TaggedImage, degrees_cw: int) -> TaggedImage:
@@ -80,15 +70,7 @@ def rotate_image(image: TaggedImage, degrees_cw: int) -> TaggedImage:
     return image.model_copy(update={"jpeg": buf.getvalue(), "width": width, "height": height})
 
 
-def orient(images: List[TaggedImage], transcript: Transcript,
-          overrides: Optional[Dict[str, int]] = None) -> Tuple[List[TaggedImage], Transcript]:
-    rotations = overrides if overrides is not None else transcript.rotations
-    oriented = [rotate_image(img, rotations.get(img.id, 0)) for img in images]
-
-    updated = transcript.model_copy(deep=True)
-    for line in updated.lines:
-        degrees = rotations.get(line.image_id, 0)
-        if degrees and line.box_2d:
-            line.box_2d = rotate_box(line.box_2d, degrees)
-    updated.rotations = {}
-    return oriented, updated
+def rotate_images(images: List[TaggedImage], rotations: Dict[str, int]) -> List[TaggedImage]:
+    """Applies a per-image id -> clockwise-degrees map, e.g. {"w1": 270}. Used
+    to simulate the manual Rotate button for sideways dev/eval samples."""
+    return [rotate_image(img, rotations.get(img.id, 0)) for img in images]

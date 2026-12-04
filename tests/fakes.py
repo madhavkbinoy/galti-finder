@@ -17,7 +17,6 @@ TRANSCRIBE_RESPONSE = {
     "question_kind": "equation",
     "has_diagram": False,
     "diagram_description": None,
-    "rotations": {},
     "lines": [
         {"written": "2x^2 - 6x - x + 3 = 0", "kind": "equation", "sympy": "Eq(2*x**2 - 6*x - x + 3, 0)",
          "image_id": "w1", "box_2d": [100, 100, 180, 500], "is_question_restatement": False},

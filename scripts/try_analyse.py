@@ -21,7 +21,7 @@ from PIL import Image, ImageDraw
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ.setdefault("LLM_CACHE", "1")  # reuse cached responses; never burns live quota by default
 
-from app.image_prep import orient, prepare_images  # noqa: E402
+from app.image_prep import prepare_images, rotate_images  # noqa: E402
 from app.llm.client import record_calls  # noqa: E402
 from app.pipeline.analyse import analyse  # noqa: E402
 from app.pipeline.transcriber import transcribe  # noqa: E402
@@ -30,28 +30,40 @@ OUT = Path(__file__).resolve().parent.parent / "out"
 MARK = {True: "OK ", False: "BAD", None: " ? "}
 
 
+def _parse_rotate(specs) -> dict:
+    """--rotate w1=270 --rotate q=270 -> {"w1": 270, "q": 270}; simulates the
+    student straightening a sideways photo with the browser's Rotate button."""
+    rotations = {}
+    for spec in specs or []:
+        image_id, degrees = spec.split("=")
+        rotations[image_id] = int(degrees)
+    return rotations
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=["photo", "same_page", "typed"], required=True)
     parser.add_argument("--question", help="question photo (photo mode)")
     parser.add_argument("--typed", help="typed question (typed mode)")
+    parser.add_argument("--rotate", action="append",
+                        help="ID=DEG clockwise, repeatable, e.g. --rotate w1=270 (simulates the Rotate button)")
     parser.add_argument("working", nargs="+", help="working photos, in page order")
     args = parser.parse_args()
 
     question = Path(args.question).read_bytes() if args.question else None
     images = prepare_images(question, [Path(p).read_bytes() for p in args.working])
+    rotations = _parse_rotate(args.rotate)
+    images = rotate_images(images, rotations)
 
     t0 = time.time()
     with record_calls() as log:
         transcript = transcribe(images, args.mode, args.typed)
         t1 = time.time()
-        rotations = dict(transcript.rotations)
-        images, transcript = orient(images, transcript)
         analysis = analyse(transcript, images)
     t2 = time.time()
 
     print(f"\nTranscribed in {t1 - t0:.1f}s, analysed in {t2 - t1:.1f}s")
-    print(f"ROTATIONS detected (clockwise, as read): {rotations if rotations else '(none)'}")
+    print(f"Rotations applied before transcription (simulating the Rotate button): {rotations if rotations else '(none)'}")
     print("CALLS:")
     for entry in log:
         tag = "cache" if entry["cached"] else entry["model"]

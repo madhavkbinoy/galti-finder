@@ -1,6 +1,6 @@
 """Shared data shapes. Every module passes these, never loose dicts."""
 
-from typing import Dict, List, Literal, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -39,7 +39,6 @@ class Transcript(BaseModel):
     question_source: QuestionMode
     has_diagram: bool = False
     diagram_description: Optional[str] = None
-    rotations: Dict[str, int] = {}             # image id -> degrees clockwise to upright, as read (pre-orient)
     lines: List[Line] = []
 
 

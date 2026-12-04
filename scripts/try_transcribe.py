@@ -20,7 +20,7 @@ from PIL import Image, ImageDraw
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ.setdefault("LLM_CACHE", "1")  # reuse cached responses; never burns live quota by default
 
-from app.image_prep import orient, prepare_images  # noqa: E402
+from app.image_prep import prepare_images, rotate_images  # noqa: E402
 from app.pipeline.transcriber import transcribe  # noqa: E402
 from app.verify.sympy_checker import check_lines  # noqa: E402
 
@@ -28,21 +28,33 @@ OUT = Path(__file__).resolve().parent.parent / "out"
 MARK = {True: "OK ", False: "BAD", None: " ? "}
 
 
+def _parse_rotate(specs) -> dict:
+    """--rotate w1=270 --rotate q=270 -> {"w1": 270, "q": 270}; simulates the
+    student straightening a sideways photo with the browser's Rotate button."""
+    rotations = {}
+    for spec in specs or []:
+        image_id, degrees = spec.split("=")
+        rotations[image_id] = int(degrees)
+    return rotations
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=["photo", "same_page", "typed"], required=True)
     parser.add_argument("--question", help="question photo (photo mode)")
     parser.add_argument("--typed", help="typed question (typed mode)")
+    parser.add_argument("--rotate", action="append",
+                        help="ID=DEG clockwise, repeatable, e.g. --rotate w1=270 (simulates the Rotate button)")
     parser.add_argument("working", nargs="+", help="working photos, in page order")
     args = parser.parse_args()
 
     question = Path(args.question).read_bytes() if args.question else None
     images = prepare_images(question, [Path(p).read_bytes() for p in args.working])
+    images = rotate_images(images, _parse_rotate(args.rotate))
 
     start = time.time()
     transcript = transcribe(images, args.mode, args.typed)
     elapsed = time.time() - start
-    images, transcript = orient(images, transcript)
 
     statuses = check_lines((transcript.question_sympy, transcript.question_kind),
                            [(line.sympy, line.kind) for line in transcript.lines])

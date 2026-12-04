@@ -71,6 +71,15 @@ def _server_error(code=503):
     return errors.ServerError(code, body, response=None)
 
 
+def _deadline_exceeded_error():
+    """A 504 from the API itself (not a client-side timeout): seen live on
+    eval's real_q3 case - diagnose timed out server-side and, before this fix,
+    was misclassified as "other" (immediate LLMError, no fallback)."""
+    body = {"error": {"code": 504, "message": "Deadline expired before operation could complete.",
+                      "status": "DEADLINE_EXCEEDED"}}
+    return errors.ServerError(504, body, response=None)
+
+
 def _not_found_error():
     body = {
         "error": {
@@ -184,6 +193,17 @@ def test_per_minute_quota_retries_same_model(monkeypatch):
 
 def test_503_falls_back_to_next_model(monkeypatch):
     fake, _ = _patch(monkeypatch, {"m1": [_server_error(503)], "m2": ['{"ok": 1}']}, ["m1", "m2"])
+    result = _call()
+    assert result == {"ok": 1}
+    assert "m1" in client._unavailable
+    deadline = client._unavailable["m1"]
+    assert time.monotonic() < deadline < time.monotonic() + 61
+
+
+# -- 4b. 504 (API-side deadline, not a local timeout) -> next model ---------
+
+def test_504_falls_back_to_next_model(monkeypatch):
+    fake, _ = _patch(monkeypatch, {"m1": [_deadline_exceeded_error()], "m2": ['{"ok": 1}']}, ["m1", "m2"])
     result = _call()
     assert result == {"ok": 1}
     assert "m1" in client._unavailable

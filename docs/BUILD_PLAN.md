@@ -368,7 +368,8 @@ Plain HTML/CSS/JS, no build step, no framework. KaTeX from jsDelivr (`katex.min.
 
 **Screen 1: Upload**
 - Question mode segmented control: **Photo of question** / **Question is on my page** / **Type it**. Show the matching input (file picker with preview / note / textarea).
-- Working photos: up to 3 file inputs with thumbnails, "Add another page" button, remove buttons. Accept `image/*` (incl. HEIC); `capture="environment"` friendly.
+- Working photos: up to 3 file inputs with thumbnails, "Add another page" button, remove buttons.
+- **⟳ Rotate button on every photo preview** (question and working): rotates the preview 90° clockwise per press; on submit, the browser redraws each photo through a `<canvas>` with its rotation applied and uploads the rotated JPEG, so the server always receives upright images. Show a hint: "Turn each photo so the writing reads normally." Accept `image/*` (incl. HEIC); `capture="environment"` friendly.
 - Language select (English / हिंदी Hindi / Hinglish).
 - Optional "What's confusing you?" textarea.
 - "Check my work" button → `POST /api/upload` with FormData. Client-side validation messages.
@@ -538,6 +539,29 @@ Quota: about 20 requests/day per model. Run with `LLM_CACHE=1` (the scripts set 
 4. `scripts/sim_chat.py` confused student on Q2: `--script "I did it right, 2x = 6 is fine|you can divide both sides by x right?|I don't get it, just tell me the answer|2x^2 - 6x = 0|x = 0 and x = 3"`. Expected: ladder climbs to ≥ 3, the wants_answer turn refuses, ends done, no leaks.
 5. `eval/run_eval.py --source real` (q1/q2 should hit the cache; q3 and q4 are new).
 Report for each: result, which models answered (from the logs/teacher data), seconds, and the full tutor transcript for runs 3 and 4 (these become the demo script). Report total live calls used per model. Do not run anything else live.
+
+---
+
+## Phase 3c: Orientation fix + remaining live runs
+
+> **Superseded (user decision):** no automatic orientation. The student rotates each photo upright with a ⟳ Rotate button on the upload screen before it is sent (phase 4). The server removes `rotations`/`orient`/`rotate_box` and keeps only `rotate_image`, which scripts (`--rotate ID=DEG`) and eval cases (`"rotate"`) use to simulate the button. The live runs below still apply.
+
+### Finding from live run 1
+On the real sideways photo `samples/real/q1_linear_same_page.jpg`, Gemini returned `rotations: {"w1": 90}` (clockwise) when the page needed 270 (90° counter-clockwise), so the "upright" image came out upside down. The rotation code itself is correct (PIL ROTATE_270 = 90° clockwise); the model is unreliable at clockwise/counter-clockwise reasoning. Error detection and box alignment were correct.
+
+### Fix
+1. `transcribe.txt`: replace the `rotations` field with `"text_top": {"<image id>": "top" | "right" | "bottom" | "left"}`: **which edge of the image, as provided, the top of the handwriting/text points towards** (e.g. if the text reads from top to bottom with letters lying on their side and the start of each line at the top, say where the tops of the letters point). Keep the instruction short, concrete and unambiguous, and give one worked example per value.
+2. `transcriber.py`: map `text_top` to clockwise degrees in code: `top → 0`, `right → 270`, `bottom → 180`, `left → 90`. (If the tops of the letters point at the image's right edge, rotating the image 90° counter-clockwise, i.e. 270° clockwise, brings them to the top.) Unknown values → 0. Store the result in `transcript.rotations` as before, so `orient` and everything downstream is unchanged.
+3. Unit test the mapping. Also add a geometric test: render text with PIL on a white image, rotate the image so the text top points at each edge, and check that `rotate_image` with the mapped degrees returns an image identical in size to the original upright rendering (and, for one case, pixel-close to it).
+
+### Live runs (STRICT BUDGET, LLM_CACHE=1, sequential, once each)
+The prompt change means run 1 is re-sent (new cache key); that's expected.
+1. `try_analyse.py --mode same_page samples/real/q1_linear_same_page.jpg`: verify in `out/` that the page is now **upright** (text reads normally), boxes align, error on "3x − 2 = 2x + 5".
+2. `try_analyse.py --mode photo --question samples/real/q2_quadratic_question.jpg samples/real/q2_quadratic_w1.jpg`: both images upright; error on "2x = 6".
+3. `sim_chat.py` quick student on Q2: `--script "oh I divided by x, so I lost x = 0. It should be 2x^2 - 6x = 0, so 2x(x - 3) = 0|x = 0 or x = 3"`. Expected: done in 2 turns, no leaks.
+4. `sim_chat.py` confused student on Q2: `--script "I did it right, 2x = 6 is fine|you can divide both sides by x right?|I don't get it, just tell me the answer|2x^2 - 6x = 0|x = 0 and x = 3"`. Expected: ladder climbs to ≥ 3, wants_answer refused, ends done, no leaks.
+5. `eval/run_eval.py --source real`.
+If the orientation is still wrong after run 1, do NOT keep re-prompting live: report what Gemini returned and continue with runs 2–5 (the manual Rotate button in phase 4 is the fallback).
 
 ---
 
