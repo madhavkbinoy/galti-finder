@@ -736,7 +736,6 @@
     } else {
       exitSpotMode();
       renderLocationBadge();
-      updateHintMeter(state.level);
     }
   }
 
@@ -747,8 +746,6 @@
   function enterSpotMode() {
     setHidden($("location-badge"), true);
     setHidden($("found-badge"), true);
-    setHidden($("hint-meter"), true);
-    setHidden($("hint-meter-spot"), false);
     setHidden($("spot-panel"), false);
     $("chat-input").disabled = true;
     $("chat-input").placeholder = "Tap the line you think went wrong";
@@ -758,8 +755,6 @@
   }
 
   function exitSpotMode() {
-    setHidden($("hint-meter-spot"), true);
-    setHidden($("hint-meter"), false);
     setHidden($("spot-panel"), true);
     $("chat-input").disabled = false;
     $("chat-input").placeholder = CHAT_PLACEHOLDER_DEFAULT;
@@ -862,7 +857,6 @@
   function revealErrorBox(foundByStudent) {
     overlays.length = 0;
     renderTutorImages();
-    updateHintMeter(state.level);
     setHidden($("found-badge"), !foundByStudent);
 
     if (prefersReducedMotion()) {
@@ -963,14 +957,6 @@
     }
   }
 
-  function updateHintMeter(level) {
-    document.querySelectorAll("#hint-meter .hint-step").forEach((step) => {
-      const stepLevel = Number(step.dataset.level);
-      step.classList.toggle("done", stepLevel < level);
-      step.classList.toggle("current", stepLevel === level);
-    });
-  }
-
   // -- chat --
 
   function renderMath(el) {
@@ -1052,7 +1038,6 @@
     state.level = data.level;
     state.levelName = data.level_name;
     appendChatBubble("tutor", data.message);
-    updateHintMeter(data.level);
     if (data.done) {
       state.done = true;
       setHidden($("chat-form"), true);

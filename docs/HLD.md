@@ -249,7 +249,7 @@ An image call on the free tier takes about 15–20 s. Two measures keep the wait
    - question thumbnail (tap to expand a diagram)
    - working page(s) with a red box on the error line, drawn on the correct page (fallback: highlight the line in the list)
    - chat panel
-   - hint-level meter (0–4)
+   - (no hint-level meter on the student screen: the level is shown in the teacher view)
    - teacher-view toggle:
      - SymPy ✓/✗ per line
      - diagnosis
