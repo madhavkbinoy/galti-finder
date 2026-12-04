@@ -636,6 +636,86 @@ Expected: stays in fix_line through "yes" (progress); "2x^2 - 6x = 0" → finish
 
 ---
 
+## Phase 5b: "Find it yourself first" (spot stage)
+
+### Idea
+Before revealing the red box, the tutor asks the student to find their own mistake: *"Which line do you think went wrong?"* The student taps a line. Hunting for your own error is metacognition, and it's the strongest "not a regular AI tutor" moment in the demo. The stage is **pure code with templated messages**, so it adds **no AI calls** (it even saves one when the student finds it).
+
+### Flow
+```
+confirm ─► location.mode == "tutor" and spot_first enabled?
+             │ no ──► existing behaviour (fix_line, AI opening)
+             ▼ yes
+           phase "spot": "Before I show you, look at your working. Which line do you think went wrong?"
+             │ student taps line k (or "Not sure, show me")
+             ├─ k == error line  ─► "found": phase fix_line, level 0, AI reply (situation "spotted"):
+             │                       praise, then "what went wrong there?"; red box revealed
+             ├─ k != error line, 1st miss ─► "try_again" (templated, no AI):
+             │        k < n: "Line k checks out. The mistake comes later. Which line do you think it is?"
+             │        k > n: "The mistake is before line k. Have another look."
+             └─ 2nd miss, or "not sure" ─► "revealed": phase fix_line, level 0, AI opening (situation
+                      "opening"), red box revealed
+```
+Skipped for `ask_to_explain` (SymPy and Gemini disagree) and `no_error` (correct work).
+
+### Backend
+1. **`app/config.py`**: `settings.spot_first: bool`, default True, env `GALTI_SPOT_FIRST=0` disables it (a safety switch for the demo).
+2. **`app/models.py`**: add `"spot"` to `Phase`; `SessionState.spot_attempts: int = 0`.
+3. **`app/tutor/state_machine.py`** (pure):
+   - `start(location, spot_first=False)`: tutor mode with `spot_first` → `("spot", 0, Directive(situation="spot_prompt"))`.
+   - New `spot_guess(error_line: int, guess: Optional[int], attempts: int) -> Tuple[str, Phase, int]` returning `(result, new_phase, new_attempts)`: `found` → fix_line; `None` (not sure) → `revealed` / fix_line; wrong with `attempts == 0` → `try_again` / spot / 1; wrong with `attempts >= 1` → `revealed` / fix_line.
+   - New situation `"spotted"` in `SITUATIONS`: "They found the broken line themselves. Praise that specifically (finding your own mistake is a real skill), then apply the current level without saying what the mistake is."
+4. **`app/tutor/spot.py`** (new, pure): `SPOT_MESSAGES: Dict[Language, Dict[str, str]]` with templates `prompt`, `try_again_later` ("...the mistake comes later..."), `try_again_earlier` ("...before line {k}..."), and the student-side history text `guess` ("I think it's line {k}") / `not_sure` ("I'm not sure"). English, Hindi (Devanagari) and Hinglish, matching the style of `leak_guard.FALLBACK`.
+5. **`app/service.py`**:
+   - `confirm`: if `start` returns phase `spot`, skip the AI opening (`respond` not called) and append the templated `prompt` as the tutor message.
+   - New `spot(session_id, line: Optional[int]) -> Tuple[SessionState, HistoryItem, str]`: 400 if the phase isn't `spot`; validate `line` is a real line index (or None); call `spot_guess`; `found` → `respond` with situation `spotted` + leak guard; `revealed` → `respond` with situation `opening` + leak guard; `try_again` → templated message. Append the student item (label `spot_guess`) and tutor item; wrap AI work in `record_calls()` like `turn`.
+   - `turn`: 400 with "Tap the line you think went wrong first." while phase is `spot`.
+6. **`app/main.py`**:
+   - `/api/confirm` response while phase is `spot`: **hide anything that reveals the line**: `location` → `{"mode": "spot", "line": null, "image_id": null, "box_2d": null, ...}` and every line's `sympy_ok` → `null` (a ✗ mark would give it away). Also return `"spot": true`.
+   - New `POST /api/spot` with `{"session_id": "...", "line": 2 | null}` → `{"message", "phase", "level", "level_name", "spot_result": "found|try_again|revealed", "attempts", "location": {...full, only when found/revealed, else null}, "lines": [...with sympy_ok, only when found/revealed, else null]}`.
+   - Teacher view: include `spot_attempts`; the history already shows the guesses.
+
+### Frontend (`app/static/*`)
+1. **Spot mode on the tutor screen** (when the confirm response has `spot: true`):
+   - No red/amber box and no "Look here" tag; no ✓ ticks.
+   - Above the chat input, a **row of line buttons**: one per transcribed line, showing "Line 1: 2x² = 6x" (KaTeX-rendered). Tapping one highlights its box faintly on the photo while hovering/focused (reuse the confirm-screen highlight), and clicking sends `POST /api/spot`.
+   - A secondary **"Not sure, show me"** button sends `line: null`.
+   - Chat text input disabled, placeholder "Tap the line you think went wrong".
+   - The hint meter shows a small "Find it" label instead of a level until the reveal.
+2. **On `try_again`**: show the tutor message; mark the wrongly guessed line's button as used (muted, disabled); keep spot mode.
+3. **On `found` / `revealed`**: remove the line buttons, draw the red box with the existing overlay code, apply `sympy_ok` ticks from the returned lines, enable chat, show the hint meter at Point. Animate the box in gently (respect `prefers-reduced-motion`). On `found`, add a small "You found it!" badge near the box.
+4. Errors: same banner + retry pattern as turns.
+
+### Fake mode (`app/devtools/fake_llm.py`)
+Nothing new needed for the spot stage itself (templated). Make sure the canned `spotted` reply reads sensibly (vary by `situation_instruction` like the other replies).
+
+### Tests
+- `tests/test_state_machine.py`: `start` with/without `spot_first`; `spot_guess` found / try_again (earlier and later) / second miss revealed / not-sure revealed.
+- `tests/test_api.py` (fake AI):
+  - confirm returns `phase == "spot"`, `spot: true`, `location.line is None`, every `sympy_ok is None`.
+  - `/api/spot` with the right line → `found`, phase `fix_line`, full location and `sympy_ok` returned.
+  - wrong line before the error → `try_again`, message says "later"; wrong line after → "before line".
+  - two wrong guesses → `revealed`; `line: null` → `revealed`.
+  - `/api/turn` during spot → 400; `/api/spot` outside spot → 400; out-of-range line → 400.
+  - With `spot_first` off (monkeypatch settings), confirm behaves exactly as before.
+  - The full quick-student flow still reaches `done` after a correct spot.
+- Existing tests that confirm and then call `/api/turn` directly: update them to tap the right line first (or set `spot_first` off in a fixture), and keep both paths covered.
+
+### Docs and demo
+- README: add a "Find it yourself first" step to **How it works**, and mention it in the new "Why this isn't a regular AI tutor" section.
+- HLD: phase list (`awaiting_confirm → spot → fix_line → finish → done`), API table row, section 13 row ("why").
+- `docs/demo_script.md`: quick student taps **line 2** straight away ("You found it!"); confused student taps **line 1** ("the mistake comes later"), then **line 3** ("before line 3") and the box is revealed.
+
+### Verification
+1. `pytest -q tests` fully green; `node --check app/static/app.js`.
+2. Fake mode click-through in the browser: right guess, wrong-then-right, wrong twice, "not sure", and correct work skipping the stage. No console errors. Phone width.
+3. One live run on real Q2 in the browser (~3 strong + ~4 Lite calls): tap line 1, then line 2.
+
+### Estimate and risk
+~1.5–2 hours including review and verification. Risk: it changes the start of every tutoring session; mitigated by the `GALTI_SPOT_FIRST=0` switch (instant rollback for the demo) and full fake-mode testing.
+
+---
+
 ## Phase 5 (after review, not delegated yet)
 
 FERMAT subset + user's real photos in `eval/cases.json`, README (setup, approach, results table, credits), demo recording, push.
