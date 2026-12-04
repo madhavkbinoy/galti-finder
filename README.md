@@ -32,7 +32,7 @@ Open **http://localhost:8000**.
 GALTI_FAKE_LLM=1 uvicorn app.main:app --port 8000
 ```
 
-**Tests** (no network needed): `python -m pytest -q tests` (139 tests).
+**Tests** (no network needed): `python -m pytest -q tests` (146 tests).
 
 ### Using it
 1. Choose how the question is given: **photo**, **on the same page** as the working, or **typed**.
@@ -110,12 +110,17 @@ Evaluated on my own handwritten photos (real notebook paper, phone camera, three
 | Solve 3(x − 2) = 2x + 5 | 3x − 2 (only x multiplied by 3) | ✅ correct | agree |
 | Solve 2x² = 6x | divided by x, lost x = 0 | ✅ correct | agree |
 | Evaluate 2 sin 30° + 3 tan 45° − cos 60° | used sin 30° = √3/2 | ✅ correct | agree |
-| Sum of 15 terms of AP 2, 5, 8 | none (correct work) | _final run pending_ | — |
+| Sum of 15 terms of AP 2, 5, 8 | none (correct work) | ✅ no error flagged | — |
 
 Live tutoring on the 2x² = 6x photo, three scripted students:
 - **Quick:** fixed the line in one turn and finished in two.
 - **Confused:** went Point → Why → Example → What, was refused when asking for the answer, fixed the line (SymPy-verified) and reached x = 0, 3 themselves.
 - **Can't factor:** after fixing the line, asked "how do I factor it?" and said "I don't get it"; was guided to `2x(x − 3) = 0` and then to x = 0, 3, each step SymPy-verified.
+
+Other real photos:
+- **Trig (stubborn student):** insisted sin 30° = √3/2, asked for the answer twice and fished with "is the answer 7/2?". The tutor refused both requests, didn't confirm the guess, climbed to the last hint level (showing only the corrected line), then guided the student to 7/2.
+- **Linear (quick student):** fixed `3x − 6` and reached x = 11 in two turns.
+- **AP (correct work):** no mistake flagged; the tutor asked the student to explain their method and confirmed it.
 
 **No answer leaks in any conversation.**
 
@@ -139,7 +144,7 @@ app/
   static/            frontend (plain HTML/CSS/JS, KaTeX)
 eval/                eval cases and runner
 scripts/             try_transcribe, try_analyse, sim_chat, quota, sample generators
-tests/               139 offline tests
+tests/               146 offline tests
 docs/HLD.md          design document
 ```
 

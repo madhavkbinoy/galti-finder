@@ -89,3 +89,9 @@ def test_solved_form():
 def test_or_form_alternatives_match_list_form():
     assert check_lines(("Eq(2*x**2, 6*x)", "equation"), [("Or(Eq(x, 0), Eq(x, 3))", "equation")]) == [True]
     assert is_solved_form(parse("Or(Eq(x, 0), Eq(x, 3))"))
+
+
+def test_parse_chain_equals_forms():
+    from app.verify.sympy_checker import parse_chain
+    assert parse_chain("1 + 3 - 1/2 = 7/2") == [parse("1 + 3 - 1/2"), parse("7/2")]
+    assert is_solved_form(parse_chain("x = 3"))

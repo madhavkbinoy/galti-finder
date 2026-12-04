@@ -29,6 +29,45 @@ def parse(text: Optional[str]):
         return None
 
 
+def parse_chain(text: Optional[str]):
+    """Like parse(), but a numbers-only equation such as Eq(1 + 3 - 1/2, 7/2)
+    becomes the list [1 + 3 - 1/2, 7/2] instead of SymPy's evaluated True/False,
+    so the arithmetic in it can still be checked."""
+    obj = parse(text)
+    if obj is None and text and "=" in text and "==" not in text:
+        return _parse_equals_form(text)
+    if not isinstance(obj, sp.logic.boolalg.BooleanAtom) or not text:
+        return obj
+    inner = text.strip()
+    if not (inner.startswith("Eq(") and inner.endswith(")")):
+        return obj
+    inner = inner[3:-1]
+    depth = 0
+    for i, ch in enumerate(inner):  # split on the top-level comma
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            lhs, rhs = parse(inner[:i]), parse(inner[i + 1:])
+            if lhs is not None and rhs is not None:
+                return [lhs, rhs]
+            break
+    return obj
+
+
+def _parse_equals_form(text: str):
+    """Plain '1 + 3 - 1/2 = 7/2' or 'x = 3' (the model sometimes skips SymPy
+    syntax): numbers-only parts become a chain list; two parts with an unknown
+    become Eq(lhs, rhs)."""
+    parts = [parse(part) for part in text.split("=")]
+    if len(parts) < 2 or any(part is None for part in parts):
+        return None
+    if any(getattr(part, "free_symbols", None) for part in parts):
+        return sp.Eq(parts[0], parts[1], evaluate=False) if len(parts) == 2 else None
+    return parts
+
+
 def _as_list(obj) -> list:
     """Alternatives may arrive as a list [Eq(x, 0), Eq(x, 3)] or as SymPy's own
     Or(Eq(x, 0), Eq(x, 3)) (and a system as And(...)); treat them the same."""
@@ -145,8 +184,13 @@ def check_arithmetic(obj) -> Optional[bool]:
         return None
     if any(v.free_symbols for v in raw):
         return None
+    if not all(isinstance(v, sp.Expr) for v in raw):
+        return None  # e.g. a numbers-only Eq that SymPy already collapsed to True/False
     exact = not any(v.has(sp.Float) for v in raw)  # decimals mean the student rounded
-    values = [sp.nsimplify(v) for v in raw]
+    try:
+        values = [sp.nsimplify(v) for v in raw]
+    except (TypeError, ValueError, AttributeError):
+        return None
     for left, right in zip(values, values[1:]):
         if exact:
             if left != right:

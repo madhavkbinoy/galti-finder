@@ -187,3 +187,9 @@ def test_verified_false_does_not_touch_non_correctness_labels():
 def test_verified_none_leaves_the_ai_label_alone():
     phase, level, stuck, d = next_turn("fix_line", 1, 0, _assess("correct"), None)
     assert phase == "finish" and d.situation == "fixed"
+
+
+def test_correct_work_situations_forbid_hinting_at_a_mistake():
+    from app.tutor.state_machine import SITUATIONS
+    for key in ("no_error", "explained"):
+        assert "there is none" in SITUATIONS[key]

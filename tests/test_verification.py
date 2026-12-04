@@ -119,3 +119,58 @@ def test_verify_final_no_reference_final_sympy_is_none():
     reference = Reference(final_sympy=None, final_kind="reasoning")
     state = _state([], location_line=None, reference=reference)
     assert verify_final(state, _assess("Eq(x, 1)")) is None
+
+
+# --- numeric questions (the real Q4: evaluate 2 sin 30 + 3 tan 45 - cos 60) ----
+
+def _q4_state():
+    from app.models import Reference
+    lines = [
+        Line(index=1, written="2sin30 + 3tan45 - cos60", sympy="2*sin(pi/6) + 3*tan(pi/4) - cos(pi/3)",
+             kind="expression", image_id="w1"),
+        Line(index=2, written="2(√3/2) + 3(1) - 1/2", sympy="2*(sqrt(3)/2) + 3*1 - 1/2",
+             kind="expression", image_id="w1"),
+    ]
+    reference = Reference(final_answer="7/2", final_sympy="7/2", final_kind="arithmetic")
+    return _state(lines, location_line=2, question_sympy="2*sin(pi/6) + 3*tan(pi/4) - cos(pi/3)",
+                  question_kind="expression", reference=reference)
+
+
+def test_numeric_fix_is_verified_even_though_it_evaluates_like_the_line_before():
+    state = _q4_state()
+    assert verify_fix(state, _assess("2*(1/2) + 3*1 - 1/2", "expression")) is True
+    assert verify_fix(state, _assess("2*(1/2) + 3*1 - 1/2", "arithmetic")) is True
+    assert verify_fix(state, _assess("2*(sqrt(3)/2) + 3*1 - 1/2", "expression")) is False
+
+
+def test_numeric_final_needs_the_simplified_value():
+    from app.tutor.verification import verify_progress
+    state = _q4_state()
+    state.last_good_sympy, state.last_good_kind = "2*(1/2) + 3*1 - 1/2", "expression"
+    assert verify_progress(state, _assess("[1 + 3 - 1/2, 7/2]", "arithmetic")) == "final"
+    assert verify_progress(state, _assess("7/2", "arithmetic")) == "final"
+    assert verify_progress(state, _assess("1 + 3 - 1/2", "expression")) == "valid_step"
+    assert verify_progress(state, _assess("[1 + 3 - 1/2, 9/2]", "arithmetic")) == "wrong"
+    assert verify_progress(state, _assess("1 + 3 + 1/2", "expression")) == "wrong"
+
+
+def test_numbers_only_equation_from_the_assessor_is_read_as_a_chain():
+    from app.tutor.verification import verify_progress
+    state = _q4_state()
+    state.last_good_sympy, state.last_good_kind = "2*(1/2) + 3*1 - 1/2", "expression"
+    assert verify_progress(state, _assess("Eq(1 + 3 - 1/2, 7/2)", "arithmetic")) == "final"
+    assert verify_progress(state, _assess("Eq(1 + 3 - 1/2, 9/2)", "arithmetic")) == "wrong"
+
+
+def test_a_guessed_final_value_is_not_a_fix_of_the_line():
+    state = _q4_state()
+    assert verify_fix(state, _assess("7/2", "arithmetic")) is None
+    assert verify_fix(state, _assess("3.5", "expression")) is None
+
+
+def test_plain_equals_form_from_the_assessor_is_understood():
+    from app.tutor.verification import verify_progress
+    state = _q4_state()
+    state.last_good_sympy, state.last_good_kind = "2*(1/2) + 3*1 - 1/2", "expression"
+    assert verify_progress(state, _assess("1 + 3 - 1/2 = 7/2", "arithmetic")) == "final"
+    assert verify_progress(state, _assess("1 + 3 - 1/2 = 9/2", "arithmetic")) == "wrong"

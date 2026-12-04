@@ -23,7 +23,8 @@ SITUATIONS = {
     "opening": "Start by naming what they did right (correct_so_far), then apply the current level.",
     "ask_to_explain": "Praise briefly, then ask them to explain how they got from line {n-1} to line {n}. "
                       "Do not claim there is an error.",
-    "no_error": "Praise specifically, then ask them to explain the key step in their own words.",
+    "no_error": "Their work is completely correct. Praise specifically, then ask them to explain the key step "
+                "in their own words. Do not hint at, or ask them to re-check, any mistake: there is none.",
     "still_wrong": "Say so kindly without discouraging, then apply the (now higher) level.",
     "confused": "Reassure, use simpler words, apply the (now higher) level.",
     "progress": "They're engaging well but haven't reached the goal yet. Affirm briefly and specifically, "
@@ -37,7 +38,8 @@ SITUATIONS = {
             "line on their own.",
     "finish_wrong": "Encourage them to recheck their steps after the corrected line. Do not reveal the answer.",
     "solved": "Celebrate briefly, then state the takeaway as \"Remember: ...\". No question.",
-    "explained": "Thank them and confirm their understanding. No question.",
+    "explained": "Their work is completely correct. Thank them and confirm their understanding of their method. "
+                 "Do not suggest re-checking anything or hint at any mistake: there is none. No question.",
 }
 
 

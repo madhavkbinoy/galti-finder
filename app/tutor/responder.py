@@ -68,6 +68,7 @@ def respond(state: SessionState, directive: Directive, student_message: Optional
     level = (FINISH_LEVELS if directive.phase == "finish" else LEVELS)[directive.level]
     diagnosis = state.diagnosis
 
+    no_error = bool(state.location and state.location.mode == "no_error")
     corrected_step = "(hidden: you must not reveal it)"
     if directive.allow_corrected_step and diagnosis and diagnosis.corrected_step:
         corrected_step = diagnosis.corrected_step
@@ -78,7 +79,8 @@ def respond(state: SessionState, directive: Directive, student_message: Optional
         "lines": _format_lines(state),
         "error_line_no": str(error_line_no) if error_line_no else "-",
         "error_line": error_line,
-        "error_description": diagnosis.error_description if diagnosis else "",
+        "error_description": ("Nothing: every line is correct (checked)." if no_error
+                              else diagnosis.error_description if diagnosis else ""),
         "correct_so_far": diagnosis.correct_so_far if diagnosis else "",
         "corrected_step": corrected_step,
         "takeaway": diagnosis.takeaway if diagnosis else "",

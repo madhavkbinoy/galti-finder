@@ -5,12 +5,13 @@ functions give state_machine a deterministic override wherever SymPy can
 parse the student's maths (see BUILD_PLAN 3.5).
 """
 
+import re
 from typing import Optional, Tuple
 
 import sympy as sp
 
 from ..models import Assessment, SessionState
-from ..verify.sympy_checker import check_arithmetic, follows, is_solved_form, parse
+from ..verify.sympy_checker import check_arithmetic, follows, is_solved_form, parse, parse_chain
 
 
 def _reference_before_error(state: SessionState) -> Tuple[Optional[str], str]:
@@ -27,7 +28,7 @@ def verify_fix(state: SessionState, assessment: Assessment) -> Optional[bool]:
     if not state.location or not state.location.line:
         return None
     error_line = state.transcript.lines[state.location.line - 1]
-    student = parse(assessment.student_math_sympy)
+    student = parse_chain(assessment.student_math_sympy)
     if student is None:
         return None
 
@@ -39,23 +40,94 @@ def verify_fix(state: SessionState, assessment: Assessment) -> Optional[bool]:
     if reference is None:
         return None
 
-    if sp.srepr(reference) == sp.srepr(student):
+    # Compare the text, not the parsed value: SymPy evaluates numbers while
+    # parsing, so a correct numeric fix and the line before it are both "7/2".
+    if _compact(ref_sympy) == _compact(assessment.student_math_sympy):
         return None  # they just copied the line before, not a fix
 
+    if assessment.student_math_kind == "arithmetic" or ref_kind == "expression":
+        # A bare number ("is the answer 7/2?") has the right value but isn't a
+        # rewrite of the line: counting it as a fix would confirm a guessed answer.
+        if (_is_bare_number(_last_item_text(assessment.student_math_sympy))
+                and _operator_count(error_line.sympy or "") > 0):
+            return None
+        return _same_value(reference, student)
     return follows(reference, ref_kind, student, assessment.student_math_kind)
+
+
+def _compact(text: Optional[str]) -> str:
+    return "".join((text or "").split())
+
+
+def _items(obj) -> list:
+    return list(obj) if isinstance(obj, (list, tuple)) else [obj]
+
+
+def _same_value(reference, student) -> Optional[bool]:
+    """A numeric chain like [1 + 3 - 1/2, 7/2] must be internally consistent,
+    and its value must match the reference expression's value."""
+    items = _items(student)
+    if len(items) > 1 and check_arithmetic(items) is False:
+        return False
+    return follows(reference, "expression", items[-1], "expression")
+
+
+def _operator_count(text: str) -> int:
+    return sum(text.count(op) for op in "+-*/") - (1 if text.lstrip().startswith("-") else 0)
+
+
+_BARE_NUMBER = re.compile(r"^\s*-?\s*\d+(\.\d+)?\s*(/\s*\d+(\.\d+)?)?\s*$")
+
+
+def _is_bare_number(text: str) -> bool:
+    """'7/2', '3.5', '-4': a final value with no working."""
+    return bool(_BARE_NUMBER.match(text))
+
+
+def _last_item_text(text: str) -> str:
+    """The last top-level element of '[a, b, c]' or 'Eq(a, b)', or the text itself."""
+    text = text.strip()
+    if "=" in text and "==" not in text and not text.startswith(("Eq(", "[")):
+        return text.rsplit("=", 1)[1]  # plain '1 + 3 - 1/2 = 7/2'
+    if text.startswith("Eq(") and text.endswith(")"):
+        text = "[" + text[3:-1] + "]"
+    if not (text.startswith("[") and text.endswith("]")):
+        return text
+    depth, start = 0, 1
+    for i, ch in enumerate(text[1:-1], start=1):
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            start = i + 1
+    return text[start:-1]
+
+
+def _numeric_final(final_text: str, final, student_text: str, student) -> Optional[bool]:
+    """A numeric final answer counts only once it's simplified as far as the
+    reference: '2(1/2) + 3 - 1/2' equals 7/2 but is still a step, not the answer."""
+    items = _items(student)
+    if len(items) > 1 and check_arithmetic(items) is False:
+        return False
+    if check_arithmetic([final, items[-1]]) is not True:
+        return False
+    if _operator_count(_last_item_text(student_text)) > _operator_count(final_text):
+        return None  # right value, but not simplified yet
+    return True
 
 
 def verify_final(state: SessionState, assessment: Assessment) -> Optional[bool]:
     if not state.reference or not state.reference.final_sympy:
         return None
     final = parse(state.reference.final_sympy)
-    student = parse(assessment.student_math_sympy)
+    student = parse_chain(assessment.student_math_sympy)
     if final is None or student is None:
         return None
 
     final_kind = state.reference.final_kind
     if final_kind == "arithmetic":
-        return check_arithmetic([final, student])
+        return _numeric_final(state.reference.final_sympy, final, assessment.student_math_sympy, student)
     if not is_solved_form(student, assessment.student_math_kind):
         return None
     return follows(final, final_kind, student, assessment.student_math_kind)
@@ -86,7 +158,7 @@ def verify_progress(state: SessionState, assessment: Assessment) -> Optional[str
     check - the AI's label stands). On "valid_step" the caller (service.py)
     should remember the line as the new last_good_sympy/kind, so the next
     check in this phase builds on it rather than on the question."""
-    student = parse(assessment.student_math_sympy)
+    student = parse_chain(assessment.student_math_sympy)
     if student is None:
         return None
 
@@ -102,7 +174,10 @@ def verify_progress(state: SessionState, assessment: Assessment) -> Optional[str
         return None
 
     kind = assessment.student_math_kind
-    result = check_arithmetic(student) if kind == "arithmetic" else follows(baseline, baseline_kind, student, kind)
+    if kind == "arithmetic" or baseline_kind == "expression":
+        result = _same_value(baseline, student)
+    else:
+        result = follows(baseline, baseline_kind, student, kind)
 
     if result is True:
         return "valid_step"
