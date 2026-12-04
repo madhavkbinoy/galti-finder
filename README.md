@@ -182,15 +182,41 @@ docs/HLD.md          design document
 
 ## Credits
 
-**Libraries:** [FastAPI](https://fastapi.tiangolo.com), [Uvicorn](https://www.uvicorn.org), [SymPy](https://www.sympy.org), [Pillow](https://python-pillow.org), [pillow-heif](https://github.com/bigcat88/pillow_heif), [google-genai](https://github.com/googleapis/python-genai), [python-dotenv](https://github.com/theskumar/python-dotenv), [httpx](https://www.python-httpx.org), [pytest](https://pytest.org), [KaTeX](https://katex.org), [Feather icons](https://feathericons.com) (rotate icons, MIT).
+### Open-source software
+| Project | Used for | Licence |
+|---|---|---|
+| [FastAPI](https://fastapi.tiangolo.com) (with [Starlette](https://www.starlette.io) and [Pydantic](https://docs.pydantic.dev)) | Web API, request/response models | MIT (Starlette: BSD-3) |
+| [Uvicorn](https://www.uvicorn.org) | ASGI server | BSD-3 |
+| [python-multipart](https://github.com/Kludex/python-multipart) | Photo uploads | Apache-2.0 |
+| [SymPy](https://www.sympy.org) | Checking every maths step | BSD-3 |
+| [Pillow](https://python-pillow.org) | Photo normalisation and rotation | MIT-CMU (HPND) |
+| [pillow-heif](https://github.com/bigcat88/pillow_heif) | iPhone HEIC photos | BSD-3 (bundled HEIC codec libraries carry their own licences, including GPL) |
+| [google-genai](https://github.com/googleapis/python-genai) | Gemini API client | Apache-2.0 |
+| [httpx](https://www.python-httpx.org) | Network timeouts and API tests | BSD-3 |
+| [python-dotenv](https://github.com/theskumar/python-dotenv) | Loading `.env` | BSD-3 |
+| [pytest](https://pytest.org) | Test suite | MIT |
+| [KaTeX](https://katex.org) (via the jsDelivr CDN) | Rendering maths in the chat | MIT |
+| [Feather icons](https://feathericons.com) | Rotate-left / rotate-right icons (SVG paths) | MIT |
 
-**Research that shaped the design:**
-- *FERMAT* (AI4Bharat, ACL 2025) and *DrawEduMath* (NAACL 2025): vision models misread handwriting and tend to assume student work is correct, hence "copy mistakes exactly" plus the confirm screen.
-- *ProcessBench* (Qwen, 2024): the "earliest wrong step or −1" output contract.
-- *Stepwise Verification and Remediation of Student Reasoning Errors* (EMNLP 2024): solve with a reference solution and separate diagnosis from the reply.
-- *LLMs cannot find reasoning errors, but can correct them* (BIG-Bench Mistake, ACL 2024 Findings): why locating the error is the hard part.
-- *MathDial* (EMNLP 2023 Findings): teachers scaffold first and reveal late, the basis for the hint ladder.
-- *Bridging the Novice-Expert Gap* (Bridge, NAACL 2024): plan error type → strategy → intention before replying.
-- *MRBench* (NAACL 2025): tutor evaluation dimensions and how often models leak answers.
+**AI model:** [Google Gemini](https://ai.google.dev) (free tier) for reading handwriting, solving, diagnosing and writing hints.
 
-**AI assistance:** built with the help of Claude Code (Anthropic) for planning, implementation and review, as permitted by the assignment.
+### Research that shaped the design
+Each paper below changed a specific decision in the code.
+
+| Paper | What we took from it |
+|---|---|
+| [FERMAT: Can Vision-Language Models Evaluate Handwritten Math?](https://arxiv.org/abs/2501.07244) (AI4Bharat, ACL 2025) | Vision models misread handwriting; don't gate "where is the error" behind a separate "is it wrong?" call |
+| [DrawEduMath](https://arxiv.org/abs/2501.14877) (NAACL 2025) | Models assume student work is correct, hence "copy every line exactly, mistakes included" and the confirm screen |
+| [ProcessBench](https://arxiv.org/abs/2412.06559) (Qwen, ACL 2025) | The "earliest wrong step, or −1 if none" output contract for diagnosis |
+| [Stepwise Verification and Remediation of Student Reasoning Errors with LLM Tutors](https://arxiv.org/abs/2407.09136) (EMNLP 2024) | Solve with a reference solution first, and keep diagnosing the error separate from writing the reply |
+| [LLMs cannot find reasoning errors, but can correct them given the error location](https://arxiv.org/abs/2311.08516) (BIG-Bench Mistake, ACL 2024 Findings) | Locating the error is the hard part; avoid per-step yes/no AI calls that over-flag correct work |
+| [MathDial](https://arxiv.org/abs/2305.14536) (EMNLP 2023 Findings) | Good teachers scaffold first and reveal late: the basis of the hint ladder |
+| [Bridging the Novice-Expert Gap via Models of Decision-Making](https://arxiv.org/abs/2310.10648) (Bridge, NAACL 2024) | Plan error type → strategy → intention before writing each reply |
+| [MMTutorBench](https://arxiv.org/abs/2510.23477) (ACL 2026) | Tutoring from handwritten steps; keep the image in the tutor's context; control how much of the solution a reply covers |
+| [Planning-Guided Tutoring with Assessment-Driven Memory](https://aclanthology.org/2026.acl-long.325/) (ScaffoldLM, ACL 2026) | Assess the learner's state each turn and let that drive the next action: the idea behind our state machine |
+| [From Problem-Solving to Teaching Problem-Solving](https://arxiv.org/abs/2505.15607) (TutorRL, EMNLP 2025) | Check every reply for answer leakage before it reaches the student, and regenerate if it leaks |
+| [Unifying AI Tutor Evaluation](https://arxiv.org/abs/2412.09416) (MRBench, NAACL 2025) | Tutor evaluation dimensions, and evidence of how often LLM tutors reveal answers |
+| [LearnLM: Improving Gemini for Learning](https://arxiv.org/abs/2412.16429) (Google, 2024) | Write specific teaching instructions, separating hard rules ("never reveal the answer") from softer guidance |
+
+### AI assistance
+Built with the help of [Claude Code](https://claude.com/claude-code) (Anthropic) for planning, implementation and review, as permitted by the assignment.
