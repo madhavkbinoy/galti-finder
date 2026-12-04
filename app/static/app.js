@@ -529,6 +529,42 @@
     ctx.stroke();
   }
 
+  function drawTick(ctx, rect, canvasWidth) {
+    const r = 8;
+    let cx = rect.x + rect.w + r + 6;
+    if (cx + r > canvasWidth) cx = rect.x + rect.w - r - 2; // no room on the right: just inside
+    const cy = rect.y + rect.h / 2;
+    ctx.fillStyle = "rgba(47, 143, 82, 0.9)";
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#fff";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(cx - 3.5, cy);
+    ctx.lineTo(cx - 1, cy + 3);
+    ctx.lineTo(cx + 4, cy - 3);
+    ctx.stroke();
+  }
+
+  // The "Look here" tag goes beside the box (right, else left, else below),
+  // never above it, where it covered the student's previous line.
+  function drawSideTag(ctx, rect, text, color, canvasWidth) {
+    ctx.font = "600 12px -apple-system, Arial, sans-serif";
+    const tagW = ctx.measureText(text).width + 12;
+    const tagH = 19;
+    let x = rect.x + rect.w + 8;
+    let y = rect.y + rect.h / 2 - tagH / 2;
+    if (x + tagW > canvasWidth) {
+      x = rect.x - tagW - 8;
+      if (x < 0) {
+        x = rect.x;
+        y = rect.y + rect.h + 4;
+      }
+    }
+    drawTag(ctx, x, y + tagH + 2, text, color);
+  }
+
   function drawTag(ctx, x, y, text, color) {
     ctx.font = "600 12px -apple-system, Arial, sans-serif";
     const padX = 6, padY = 3;
@@ -817,7 +853,7 @@
     setLineHighlight(null, null);
     exitSpotMode();
     renderLocationBadge();
-    revealErrorBox(data.spot_result === "found");
+    revealErrorBox(data.spot_result === "found" && data.attempts === 0);  // badge only on a first-try find
     refreshTeacherViewIfOpen();
   }
 
@@ -918,12 +954,12 @@
       return;
     }
 
+    // A small tick beside each line SymPy checked as correct (not a box,
+    // which read like a second highlighted mistake).
     lines.forEach((line) => {
-      if (!line.box_2d) return;
-      if (line.sympy_ok === true) {
-        const rect = boxToRect(line.box_2d, canvas);
-        drawRoundedRect(ctx, rect.x, rect.y, rect.w, rect.h, 6, "rgba(47, 143, 82, 0.55)", 1.5);
-      }
+      if (!line.box_2d || line.sympy_ok !== true) return;
+      if (loc && loc.line === line.index) return;
+      drawTick(ctx, boxToRect(line.box_2d, canvas), canvas.width / dpr);
     });
 
     if (loc && loc.line && loc.box_2d && loc.image_id === imageId && loc.mode !== "no_error") {
@@ -932,7 +968,7 @@
       ctx.save();
       ctx.globalAlpha = revealOpacity; // gently fades in right after the spot reveal
       drawRoundedRect(ctx, rect.x, rect.y, rect.w, rect.h, 8, color, 3);
-      drawTag(ctx, rect.x, rect.y, "Look here", color);
+      drawSideTag(ctx, rect, "Look here", color, canvas.width / dpr);
       ctx.restore();
     }
   }
