@@ -84,3 +84,8 @@ def test_unparseable_text_is_unknown():
 def test_solved_form():
     assert is_solved_form(parse("[Eq(x, 2), Eq(x, 3)]"))
     assert not is_solved_form(parse("Eq(x - 2, 0)"))
+
+
+def test_or_form_alternatives_match_list_form():
+    assert check_lines(("Eq(2*x**2, 6*x)", "equation"), [("Or(Eq(x, 0), Eq(x, 3))", "equation")]) == [True]
+    assert is_solved_form(parse("Or(Eq(x, 0), Eq(x, 3))"))

@@ -16,12 +16,13 @@ from .pipeline.solver import solve
 from .pipeline.transcriber import transcribe
 from .session import store
 from .tutor.assessor import assess
-from .tutor.leak_guard import FALLBACK, find_leak
+from .tutor.leak_guard import FALLBACK, LEVEL_FALLBACK_EN, find_leak
 from .tutor.responder import respond
 from .tutor.state_machine import next_turn, start
-from .tutor.verification import verify_final, verify_fix
+from .tutor.verification import final_checkable, fix_checkable, verify_fix, verify_progress
 
 _executor = ThreadPoolExecutor(max_workers=4)
+MAX_LEAK_RETRIES = 2
 
 
 class SessionNotFound(Exception):
@@ -73,10 +74,13 @@ def upload(question_mode: QuestionMode, language: Language, question_photo: Opti
     return state
 
 
-def _fallback_message(language: Language, line_no: Optional[int]) -> str:
+def _fallback_message(language: Language, line_no: Optional[int], phase: str = "fix_line", level: int = 0) -> str:
     n = line_no or 0
     prev = "the question" if n <= 1 else str(n - 1)
-    return FALLBACK[language].replace("{n-1}", prev).replace("{n}", str(n) if n else "the step")
+    template = FALLBACK[language]
+    if language == "English":
+        template = LEVEL_FALLBACK_EN.get((phase, level), template)
+    return template.replace("{n-1}", prev).replace("{n}", str(n) if n else "the step")
 
 
 def _student_written_text(state: SessionState, student_message: Optional[str]) -> str:
@@ -92,24 +96,22 @@ def _student_written_text(state: SessionState, student_message: Optional[str]) -
 
 def _guarded_reply(state: SessionState, directive, reply: TutorReply,
                    student_message: Optional[str], phase: str) -> TutorReply:
-    """Regenerate once on a leaked answer, then fall back to a safe nudge."""
+    """Regenerate up to MAX_LEAK_RETRIES times on a leaked answer, then fall back to a safe nudge."""
     student_text = _student_written_text(state, student_message)
-    leak = find_leak(reply.message, state.reference, state.diagnosis,
-                     directive.allow_corrected_step, phase, student_text)
-    if leak is None:
+    for _ in range(MAX_LEAK_RETRIES):
+        leak = find_leak(reply.message, state.reference, state.diagnosis,
+                         directive.allow_corrected_step, phase, student_text)
+        if leak is None:
+            return reply
+        extra = (f"Your previous draft revealed '{leak}'. Rewrite it without revealing that. "
+                "If you used a worked example, change its variable letter and numbers.")
+        reply = respond(state, directive, student_message, extra=extra)
+
+    if find_leak(reply.message, state.reference, state.diagnosis,
+                 directive.allow_corrected_step, phase, student_text) is None:
         return reply
-
-    extra = (f"Your previous draft revealed '{leak}'. Rewrite it without revealing that. "
-            "If you used a worked example, change its variable letter and numbers.")
-    retry = respond(state, directive, student_message, extra=extra)
-
-    still_leaking = find_leak(retry.message, state.reference, state.diagnosis,
-                              directive.allow_corrected_step, phase, student_text)
-    if still_leaking is None:
-        return retry
-
     line_no = state.location.line if state.location else None
-    return TutorReply(plan=retry.plan, message=_fallback_message(state.language, line_no))
+    return TutorReply(plan=reply.plan, message=_fallback_message(state.language, line_no, directive.phase, directive.level))
 
 
 def confirm(session_id: str, question_text: Optional[str], edited_lines: Dict[int, str]) -> SessionState:
@@ -185,20 +187,33 @@ def turn(session_id: str, message: str) -> Tuple[SessionState, HistoryItem]:
     with record_calls() as log:
         assessment = assess(state, message)
 
-        verified = None
+        verified, progress = None, None
         if state.phase == "fix_line":
             verified = verify_fix(state, assessment)
         elif state.phase == "finish":
-            verified = verify_final(state, assessment)
+            progress = verify_progress(state, assessment)
+            verified = {"final": True, "valid_step": True, "wrong": False}.get(progress)
 
         new_phase, new_level, new_stuck, directive = next_turn(
-            state.phase, state.ladder_level, state.stuck_count, assessment, verified)
+            state.phase, state.ladder_level, state.stuck_count, assessment, verified,
+            fix_checkable(state), final_checkable(state), progress)
 
-        reply = respond(state, directive, student_message=message)
-        reply = _guarded_reply(state, directive, reply, student_message=message, phase=new_phase)
+        # A SymPy-verified line (the fixed line, or a valid next step) becomes the
+        # student's new starting point. Applied to a copy until the turn succeeds.
+        progress_update = {}
+        if (state.phase == "fix_line" and verified is True) or progress == "valid_step":
+            progress_update = {"last_good_sympy": assessment.student_math_sympy,
+                               "last_good_kind": assessment.student_math_kind,
+                               "last_good_text": message}
+        context = state.model_copy(update=progress_update)
+
+        reply = respond(context, directive, student_message=message)
+        reply = _guarded_reply(context, directive, reply, student_message=message, phase=new_phase)
     _merge_calls(state, _tag_stage(log, f"turn {turn_number}"))
 
     state.phase, state.ladder_level, state.stuck_count = new_phase, new_level, new_stuck
+    for field, value in progress_update.items():
+        setattr(state, field, value)
 
     student_item = HistoryItem(role="student", text=message, label=assessment.label,
                                level=new_level, verified=verified)

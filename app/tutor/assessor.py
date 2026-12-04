@@ -7,7 +7,7 @@ verification.py (SymPy) is what actually decides correctness.
 from ..llm.client import generate_json
 from ..models import Assessment, SessionState
 
-VALID_LABELS = {"correct", "incorrect", "confused", "question", "off_topic", "wants_answer"}
+VALID_LABELS = {"correct", "progress", "incorrect", "confused", "question", "off_topic", "wants_answer"}
 VALID_KINDS = {"equation", "system", "expression", "arithmetic", "reasoning"}
 
 GOALS = {

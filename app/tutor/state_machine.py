@@ -1,10 +1,20 @@
-"""Decides what the tutor should do next: pure code, no AI. See BUILD_PLAN 3.3.
+"""Decides what the tutor should do next: pure code, no AI. See BUILD_PLAN 3.3
+and Phase 5a ("Guided finishing + stricter progress").
 
 A SymPy verdict on the student's own maths always overrides the AI's label
 (assessor.py can misjudge a correct answer as wrong or vice versa; SymPy can't).
+
+Phase 5a fix: a "correct" label is no longer enough on its own to advance the
+phase whenever SymPy *could* have checked the claim but didn't get a parsed
+line to check (e.g. the student just said "yes" to a worked-example question).
+That case is downgraded to "progress" - real engagement, not yet the goal -
+so fix_line only promotes to finish once SymPy actually verifies a rewrite
+(or the error line was never checkable in the first place), and finish only
+ends the session once SymPy actually verifies the final answer (or the final
+answer was never checkable).
 """
 
-from typing import Tuple
+from typing import Optional, Tuple
 
 from ..models import Assessment, Directive, ErrorLocation, Phase
 from .ladder import MAX_LEVEL
@@ -16,6 +26,9 @@ SITUATIONS = {
     "no_error": "Praise specifically, then ask them to explain the key step in their own words.",
     "still_wrong": "Say so kindly without discouraging, then apply the (now higher) level.",
     "confused": "Reassure, use simpler words, apply the (now higher) level.",
+    "progress": "They're engaging well but haven't reached the goal yet. Affirm briefly and specifically, "
+               "then nudge them towards the goal with the current level (fix_line: ask them to now rewrite "
+               "line {n} correctly; finish: ask what the next step is).",
     "answer_question": "Answer it briefly (without giving the answer or the corrected line unless allowed), "
                        "then return to line {n}.",
     "redirect": "Gently bring them back to line {n}.",
@@ -44,18 +57,38 @@ def start(location: ErrorLocation) -> Tuple[Phase, int, Directive]:
     return phase, level, _directive(phase, level, situation)
 
 
-def _effective_label(assessment: Assessment, verified) -> str:
+def _effective_fix_label(assessment: Assessment, verified: Optional[bool], fix_checkable: bool) -> str:
+    """verified (from verify_fix) always wins when SymPy has a verdict. When it
+    doesn't (verified is None), a "correct" label is trusted only if the error
+    line was never checkable in the first place; otherwise it is downgraded to
+    "progress" - SymPy hasn't actually seen a rewrite to confirm."""
     if verified is True:
         return "correct"
-    if verified is False and assessment.label in ("correct", "incorrect"):
+    if verified is False and assessment.label in ("correct", "progress", "incorrect"):
         return "incorrect"
+    if assessment.label == "correct" and fix_checkable:
+        return "progress"
+    return assessment.label
+
+
+def _effective_finish_label(assessment: Assessment, progress: Optional[str], final_checkable: bool) -> str:
+    """progress (from verify_progress) always wins when SymPy has a verdict.
+    Mirrors _effective_fix_label's "correct" downgrade when SymPy had nothing
+    to check."""
+    if progress == "final":
+        return "correct"
+    if progress == "valid_step":
+        return "progress"
+    if progress == "wrong":
+        return "incorrect"
+    if assessment.label == "correct" and final_checkable:
+        return "progress"
     return assessment.label
 
 
 def next_turn(phase: Phase, level: int, stuck_count: int, assessment: Assessment,
-             verified) -> Tuple[Phase, int, int, Directive]:
-    label = _effective_label(assessment, verified)
-
+             verified: Optional[bool], fix_checkable: bool = False, final_checkable: bool = False,
+             progress: Optional[str] = None) -> Tuple[Phase, int, int, Directive]:
     if phase == "done":
         return phase, level, stuck_count, _directive(phase, level, "solved")
 
@@ -64,9 +97,12 @@ def next_turn(phase: Phase, level: int, stuck_count: int, assessment: Assessment
         return new_phase, level, stuck_count, _directive(new_phase, level, "explained")
 
     if phase == "fix_line":
+        label = _effective_fix_label(assessment, verified, fix_checkable)
         if label == "correct":
-            new_phase = "finish"
-            return new_phase, level, stuck_count, _directive(new_phase, level, "fixed")
+            new_phase, new_level = "finish", 0  # reset the hint level on entering finish
+            return new_phase, new_level, stuck_count, _directive(new_phase, new_level, "fixed")
+        if label == "progress":
+            return phase, level, stuck_count, _directive(phase, level, "progress")
         if label == "incorrect":
             new_level = min(level + 1, MAX_LEVEL)
             return phase, new_level, stuck_count + 1, _directive(phase, new_level, "still_wrong")
@@ -82,17 +118,25 @@ def next_turn(phase: Phase, level: int, stuck_count: int, assessment: Assessment
             return phase, new_level, stuck_count, _directive(phase, new_level, "wants_answer")
 
     if phase == "finish":
+        label = _effective_finish_label(assessment, progress, final_checkable)
         if label == "correct":
             new_phase = "done"
             return new_phase, level, stuck_count, _directive(new_phase, level, "solved")
-        if label in ("incorrect", "confused"):
-            return phase, level, stuck_count + 1, _directive(phase, level, "finish_wrong")
+        if label == "progress":
+            return phase, level, stuck_count, _directive(phase, level, "progress")
+        if label == "incorrect":
+            new_level = min(level + 1, MAX_LEVEL)
+            return phase, new_level, stuck_count + 1, _directive(phase, new_level, "finish_wrong")
+        if label == "confused":
+            new_level = min(level + 1, MAX_LEVEL)
+            return phase, new_level, stuck_count + 1, _directive(phase, new_level, "confused")
         if label == "question":
             return phase, level, stuck_count, _directive(phase, level, "answer_question")
         if label == "off_topic":
             return phase, level, stuck_count, _directive(phase, level, "redirect")
         if label == "wants_answer":
-            return phase, level, stuck_count, _directive(phase, level, "wants_answer")
+            new_level = min(level + 1, MAX_LEVEL)
+            return phase, new_level, stuck_count, _directive(phase, new_level, "wants_answer")
 
     # Defensive fallback: an unrecognised phase/label combination stays put.
     return phase, level, stuck_count, _directive(phase, level, "redirect")

@@ -28,9 +28,9 @@ def test_start_tutor():
 
 # --- fix_line --------------------------------------------------------------
 
-def test_fix_line_correct_moves_to_finish():
+def test_fix_line_correct_moves_to_finish_and_resets_level():
     phase, level, stuck, d = next_turn("fix_line", 1, 0, _assess("correct"), None)
-    assert phase == "finish" and level == 1 and stuck == 0 and d.situation == "fixed"
+    assert phase == "finish" and level == 0 and stuck == 0 and d.situation == "fixed"
     assert d.allow_corrected_step is True  # finish always knows the corrected step
 
 
@@ -78,14 +78,61 @@ def test_finish_correct_moves_to_done():
     assert phase == "done" and d.situation == "solved" and d.allow_corrected_step is True
 
 
-def test_finish_incorrect_stays_and_counts_stuck():
+def test_finish_incorrect_climbs_the_finish_ladder():
     phase, level, stuck, d = next_turn("finish", 2, 1, _assess("incorrect"), None)
-    assert phase == "finish" and level == 2 and stuck == 2 and d.situation == "finish_wrong"
+    assert phase == "finish" and level == 3 and stuck == 2 and d.situation == "finish_wrong"
 
 
-def test_finish_confused_stays_and_counts_stuck():
+def test_finish_confused_climbs_the_finish_ladder():
     phase, level, stuck, d = next_turn("finish", 2, 1, _assess("confused"), None)
-    assert phase == "finish" and stuck == 2 and d.situation == "finish_wrong"
+    assert phase == "finish" and level == 3 and stuck == 2 and d.situation == "confused"
+
+
+# --- Phase 5a: stricter progress -------------------------------------------
+
+def test_yes_to_a_hint_is_progress_not_a_fix():
+    phase, level, _, d = next_turn("fix_line", 2, 1, _assess("progress"), None, fix_checkable=True)
+    assert phase == "fix_line" and level == 2 and d.situation == "progress"
+
+
+def test_unverified_correct_on_checkable_line_is_only_progress():
+    phase, _, _, d = next_turn("fix_line", 1, 0, _assess("correct"), None, fix_checkable=True)
+    assert phase == "fix_line" and d.situation == "progress"
+
+
+def test_unverified_correct_on_uncheckable_line_still_advances():
+    phase, _, _, d = next_turn("fix_line", 1, 0, _assess("correct"), None, fix_checkable=False)
+    assert phase == "finish" and d.situation == "fixed"
+
+
+def test_wrong_maths_in_a_question_stays_a_question():
+    phase, level, _, d = next_turn("fix_line", 1, 0, _assess("question"), False, fix_checkable=True)
+    assert phase == "fix_line" and level == 1 and d.situation == "answer_question"
+
+
+def test_finish_valid_step_is_progress_not_done():
+    phase, level, _, d = next_turn("finish", 0, 0, _assess("correct"), True,
+                                   final_checkable=True, progress="valid_step")
+    assert phase == "finish" and level == 0 and d.situation == "progress"
+
+
+def test_finish_verified_final_answer_is_done():
+    phase, _, _, d = next_turn("finish", 1, 0, _assess("correct"), True,
+                               final_checkable=True, progress="final")
+    assert phase == "done" and d.situation == "solved"
+
+
+def test_finish_wrong_step_climbs():
+    phase, level, _, d = next_turn("finish", 0, 0, _assess("correct"), False,
+                                   final_checkable=True, progress="wrong")
+    assert phase == "finish" and level == 1 and d.situation == "finish_wrong"
+
+
+def test_finish_unverified_correct_is_only_progress_when_checkable():
+    phase, _, _, d = next_turn("finish", 0, 0, _assess("correct"), None, final_checkable=True)
+    assert phase == "finish" and d.situation == "progress"
+    phase, _, _, d = next_turn("finish", 0, 0, _assess("correct"), None, final_checkable=False)
+    assert phase == "done" and d.situation == "solved"
 
 
 def test_finish_question():

@@ -30,7 +30,13 @@ def parse(text: Optional[str]):
 
 
 def _as_list(obj) -> list:
-    return list(obj) if isinstance(obj, (list, tuple)) else [obj]
+    """Alternatives may arrive as a list [Eq(x, 0), Eq(x, 3)] or as SymPy's own
+    Or(Eq(x, 0), Eq(x, 3)) (and a system as And(...)); treat them the same."""
+    if isinstance(obj, (list, tuple)):
+        return list(obj)
+    if isinstance(obj, (sp.Or, sp.And)):
+        return list(obj.args)
+    return [obj]
 
 
 def _all_equations(obj) -> bool:

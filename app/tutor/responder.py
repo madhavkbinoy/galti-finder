@@ -6,7 +6,7 @@ from typing import List, Optional
 
 from ..llm.client import generate_json
 from ..models import Directive, Plan, SessionState, TaggedImage, TutorReply
-from .ladder import LEVELS
+from .ladder import FINISH_LEVELS, LEVELS
 from .state_machine import SITUATIONS
 
 SYMPY_MARK = {True: "✓", False: "✗", None: "?"}
@@ -38,6 +38,20 @@ def _format_history(state: SessionState) -> str:
     return "\n".join(f"{'Tutor' if item.role == 'tutor' else 'Student'}: {item.text}" for item in recent)
 
 
+def _format_reference(state: SessionState) -> str:
+    if not state.reference or not state.reference.steps:
+        return "(none)"
+    return "\n".join(f"{i}. {step}" for i, step in enumerate(state.reference.steps, start=1))
+
+
+def _student_progress(state: SessionState, error_line_no: Optional[int], phase: str) -> str:
+    if phase == "fix_line":
+        return f"Still working on fixing line {error_line_no or '-'}."
+    if state.last_good_text:
+        return f"Their latest correct line: {state.last_good_text}"
+    return "(not started)"
+
+
 def _reply_images(state: SessionState) -> List[TaggedImage]:
     images = [img for img in state.images if img.role == "working"]
     if state.transcript.has_diagram and state.transcript.question_source == "photo":
@@ -51,7 +65,7 @@ def respond(state: SessionState, directive: Directive, student_message: Optional
            extra: str = "") -> TutorReply:
     error_line_no = state.location.line if state.location and state.location.line else None
     error_line = state.transcript.lines[error_line_no - 1].written if error_line_no else "(no error found)"
-    level = LEVELS[directive.level]
+    level = (FINISH_LEVELS if directive.phase == "finish" else LEVELS)[directive.level]
     diagnosis = state.diagnosis
 
     corrected_step = "(hidden: you must not reveal it)"
@@ -74,6 +88,8 @@ def respond(state: SessionState, directive: Directive, student_message: Optional
         "history": _format_history(state),
         "student_message": student_message if student_message else "(none: this is your opening message)",
         "student_question": state.student_question or "none",
+        "reference_steps": _format_reference(state),
+        "student_progress": _student_progress(state, error_line_no, directive.phase),
         "extra": extra,
     }
 

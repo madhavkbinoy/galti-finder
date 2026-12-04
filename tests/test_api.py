@@ -218,3 +218,36 @@ def test_failed_turn_does_not_append_or_duplicate_history(client, monkeypatch):
 
     after_retry = client.get(f"/api/session/{session_id}/teacher").json()["history"]
     assert len(after_retry) == len(before) + 2  # exactly one student + one tutor item, not duplicated
+
+
+# --- Phase 5a: guided finishing (the user's live test scenario) --------------
+
+def test_student_who_cannot_factor_is_guided_to_the_end(client):
+    session_id = _upload(client)["session_id"]
+    _confirm(client, session_id)
+
+    def say(message):
+        return client.post("/api/turn", json={"session_id": session_id, "message": message}).json()
+
+    r = say("yes")
+    assert r["phase"] == "fix_line" and r["label"] == "progress" and not r["done"]
+
+    r = say("2x(x-3) - 1(x-3) = 0")
+    assert r["phase"] == "finish" and r["level"] == 0 and r["verified"] is True
+
+    r = say("how do I factor it?")
+    assert r["phase"] == "finish" and r["label"] == "question" and r["level"] == 0
+
+    r = say("I don't get it")
+    assert r["phase"] == "finish" and r["level"] == 1
+
+    r = say("(2x-1)(x-3) = 0")
+    assert r["phase"] == "finish" and r["verified"] is True and not r["done"]
+
+    r = say("so x = 1/2 and x = 3")
+    assert r["done"] is True and r["phase"] == "done"
+    assert r["takeaway"]  # the done card shows the takeaway, not the last message
+
+    teacher = client.get(f"/api/session/{session_id}/teacher").json()
+    assert [h["label"] for h in teacher["history"] if h["role"] == "student"] == [
+        "progress", "correct", "question", "confused", "progress", "correct"]

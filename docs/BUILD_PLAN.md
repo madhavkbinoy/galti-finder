@@ -602,6 +602,40 @@ To build and click through the frontend with **zero quota**:
 
 ---
 
+## Phase 5a: Guided finishing + stricter progress (from the user's live test)
+
+### What went wrong live (real Q2: 2x² = 6x → 2x = 6 → x = 3)
+1. The student answered the tutor's worked-example question ("yes") and the assessor labelled it `correct`; with no maths to verify, the state machine treated that as "line 2 fixed" and moved to `finish`.
+2. In `finish`, the student typed `2x^2 - 6x = 0` (a valid step, not a final answer); it was labelled `correct`, `verify_final` returned None (not solved form), so the session ended `done` without the student ever reaching x = 0, 3.
+3. The finish phase has no real scaffolding: a student who can't factor gets only "recheck your work". It must keep tutoring step by step with the same ladder until the student reaches the answer themselves.
+4. The done card showed the tutor's last message (which asked a question) instead of the takeaway.
+5. The opening message hit the leak guard twice (probably mentioned x = 0) and fell back to the generic nudge.
+
+### Changes
+1. **New label `progress`** (`models.Label`, `assess.txt`, assessor coercion): the student answered a hint/sub-question correctly or showed understanding, but did not produce the goal (fix_line goal: a correct rewrite of line N; finish goal: the correct final answer). Redefine `correct` in `assess.txt` strictly as producing the goal itself. Give examples in the prompt, including: answering "yes" to the tutor's example question → `progress`; writing a valid next step that isn't the final answer → `progress`.
+2. **Verification in finish** (`tutor/verification.py`): add `verify_progress(state, assessment) -> Optional[str]` returning `"final"` (solved form and equivalent to the reference final), `"valid_step"` (a parseable line that follows from the question or from the student's last good line, using `follows`), `"wrong"` (parseable and does not follow), or None (no maths / unparseable). Store the latest verified line in a new `SessionState.last_good_sympy: Optional[str]` (+ kind) so the tutor knows where the student is.
+3. **State machine** (`tutor/state_machine.py`): `next_turn` gets two extra inputs, `fix_checkable: bool` (the error line has SymPy and its kind is not `reasoning`) and `final_checkable: bool` (`reference.final_sympy` exists and `final_kind` is not `reasoning`), plus the finish-phase verification result.
+   - `progress` (both phases) → same level, situation `progress`: affirm briefly and nudge towards the goal (fix_line: "now rewrite line N"; finish: "what's the next step?").
+   - fix_line: advance to `finish` only if `verified is True`, or if `not fix_checkable` and the label is `correct`. A `correct` label with `verified is None` while `fix_checkable` → treat as `progress`. `verified is False` → `incorrect`.
+   - On entering `finish`, **reset the level to 0**.
+   - finish: `"final"` → `done` / `solved`; `"valid_step"` → same level, `progress` (and record last_good); `"wrong"` → level + 1 (cap 4), `finish_wrong`; no maths: `confused` → level + 1, `confused`; `question` → same level, `answer_question`; `wants_answer` → level + 1, `wants_answer`; `off_topic` → `redirect`; a `correct` label without verification ends the session only if `not final_checkable`, else treat as `progress`.
+   - Update/extend `tests/test_state_machine.py`.
+4. **Finish-phase ladder** (`tutor/ladder.py`): add `FINISH_LEVELS` (same names Point / Why / Parallel example / What / Fix the step) whose instructions refer to *the next step after the student's last correct line*: Point = ask what they think the next step is or what they notice; Why = ask about the concept the next step needs (e.g. zero-product rule); Parallel example = the same move on a different letter and numbers; What = name the operation for the next step (e.g. "take 2x out as a common factor"); Fix the step = show exactly ONE next step from the reference (e.g. `2x(x - 3) = 0`), never the final answer, then ask them to continue. `responder` picks `FINISH_LEVELS` when the phase is `finish`.
+5. **Responder context** (`reply.txt`, `responder.py`): add `$reference_steps` (private: "for your guidance only; never reveal the final answer; at the Fix level in the finishing phase you may show exactly one next step") and `$student_progress` (the student's last correct line, or "their corrected line N"). Add a `progress` entry to `SITUATIONS`.
+6. **Leak guard retries** (`service._guarded_reply`): allow **two** regenerations before the language fallback, for the opening and every turn.
+7. **Done card** (`main.py` turn response + `app/static/app.js`): add `"takeaway": diagnosis.takeaway` to the `/api/turn` response when `done`; the done card shows the takeaway (fall back to the message if empty). The final tutor message stays in the chat as usual.
+8. **Fake AI** (`app/devtools/fake_llm.py`): support the `progress` label and a finish-phase flow, so the new behaviour can be clicked through in fake mode.
+9. **API tests** (`tests/test_api.py`), scripted with the fake: (a) "yes" in fix_line → stays in fix_line with label progress; (b) after the fix: "how do I factor it?" → question, still finish; "I don't get it" → level up; a valid intermediate line → progress, not done; the correct final answer → done with a takeaway in the response.
+
+### Live check (after all tests pass; STRICT BUDGET)
+One `scripts/sim_chat.py` run on real Q2 with `--rotate q=270 --rotate w1=270` and these env overrides, so the already-cached solve/diagnose results are reused (their cache keys include the chain order from before Phase 3d):
+`GEMINI_CHAIN_SOLVE=gemini-3.5-flash,gemini-3-flash-preview,gemini-3.7-flash,gemini-3.5-flash-lite`
+`GEMINI_CHAIN_DIAGNOSE=gemini-3-flash-preview,gemini-3.5-flash,gemini-3.7-flash,gemini-3.5-flash-lite`
+Script: `"2x = 6 is correct|yes|2x^2 - 6x = 0|how do I factor it?|I don't get it|2x(x - 3) = 0|x = 0 or x = 3"`.
+Expected: stays in fix_line through "yes" (progress); "2x^2 - 6x = 0" → finish at level 0; the factoring question gets a real hint; "I don't get it" climbs the finish ladder; "2x(x - 3) = 0" → progress (valid step), not done; "x = 0 or x = 3" → done with the takeaway. No leaks. Report the full transcript, models used, and `scripts/quota.py` before and after.
+
+---
+
 ## Phase 5 (after review, not delegated yet)
 
 FERMAT subset + user's real photos in `eval/cases.json`, README (setup, approach, results table, credits), demo recording, push.

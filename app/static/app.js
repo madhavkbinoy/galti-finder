@@ -857,7 +857,7 @@
     if (data.done) {
       state.done = true;
       setHidden($("chat-form"), true);
-      $("done-takeaway").textContent = data.message;
+      $("done-takeaway").textContent = data.takeaway || data.message;
       renderMath($("done-takeaway"));
       setHidden($("done-card"), false);
       $("done-card").scrollIntoView({ behavior: "smooth", block: "nearest" });

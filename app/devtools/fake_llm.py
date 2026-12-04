@@ -92,9 +92,18 @@ def _assess_response(variables):
     if ("x=1/2" in compact or "x=0.5" in compact) and "x=3" in compact:
         return {"label": "correct", "student_math_sympy": "[Eq(x, S(1)/2), Eq(x, 3)]",
                 "student_math_kind": "equation", "note": "reached the final answer"}
+    if "(2x-1)(x-3)" in compact:
+        return {"label": "progress", "student_math_sympy": "Eq((2*x - 1)*(x - 3), 0)",
+                "student_math_kind": "equation", "note": "factorised correctly, not solved yet"}
+    if student.strip() in ("yes", "yes.", "ok", "okay", "yeah"):
+        return {"label": "progress", "student_math_sympy": None, "student_math_kind": "reasoning",
+                "note": "agreed with the hint"}
     if "(x+3)" in compact:
         return {"label": "incorrect", "student_math_sympy": "Eq(x, -3)", "student_math_kind": "equation",
                 "note": "guessed a factor"}
+    if student.startswith("how") or student.rstrip().endswith("?"):
+        return {"label": "question", "student_math_sympy": None, "student_math_kind": "reasoning",
+                "note": "asked how to do the next step"}
     if "looks fine" in student or "looks right" in student or "checked it" in student:
         return {"label": "incorrect", "student_math_sympy": None, "student_math_kind": "reasoning",
                 "note": "didn't find anything"}

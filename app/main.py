@@ -162,6 +162,7 @@ async def api_turn(body: TurnRequest):
         "label": student_item.label if student_item else None,
         "verified": student_item.verified if student_item else None,
         "done": state.phase == "done",
+        "takeaway": state.diagnosis.takeaway if state.phase == "done" and state.diagnosis else None,
     }
 
 

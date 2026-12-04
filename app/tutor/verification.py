@@ -59,3 +59,53 @@ def verify_final(state: SessionState, assessment: Assessment) -> Optional[bool]:
     if not is_solved_form(student, assessment.student_math_kind):
         return None
     return follows(final, final_kind, student, assessment.student_math_kind)
+
+
+def fix_checkable(state: SessionState) -> bool:
+    """Could SymPy possibly verify a rewrite of the error line? If not, a
+    "correct" label from the assessor is trusted as-is (there was nothing for
+    SymPy to check); see state_machine._effective_fix_label."""
+    line_no = state.location.line if state.location else None
+    if not line_no or line_no > len(state.transcript.lines):
+        return False
+    line = state.transcript.lines[line_no - 1]
+    return bool(line.sympy) and line.kind != "reasoning"
+
+
+def final_checkable(state: SessionState) -> bool:
+    """Could SymPy possibly verify the final answer? Mirrors fix_checkable
+    for the finish phase."""
+    reference = state.reference
+    return bool(reference and reference.final_sympy and reference.final_kind != "reasoning")
+
+
+def verify_progress(state: SessionState, assessment: Assessment) -> Optional[str]:
+    """Where is the student now, mid-finish? "final" (reached and verified the
+    final answer), "valid_step" (a correct step, but not the final answer yet),
+    "wrong" (a parseable step that does not follow), or None (no maths to
+    check - the AI's label stands). On "valid_step" the caller (service.py)
+    should remember the line as the new last_good_sympy/kind, so the next
+    check in this phase builds on it rather than on the question."""
+    student = parse(assessment.student_math_sympy)
+    if student is None:
+        return None
+
+    if verify_final(state, assessment) is True:
+        return "final"
+
+    if state.last_good_sympy:
+        baseline_sympy, baseline_kind = state.last_good_sympy, state.last_good_kind
+    else:
+        baseline_sympy, baseline_kind = state.transcript.question_sympy, state.transcript.question_kind
+    baseline = parse(baseline_sympy)
+    if baseline is None:
+        return None
+
+    kind = assessment.student_math_kind
+    result = check_arithmetic(student) if kind == "arithmetic" else follows(baseline, baseline_kind, student, kind)
+
+    if result is True:
+        return "valid_step"
+    if result is False:
+        return "wrong"
+    return None

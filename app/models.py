@@ -86,13 +86,16 @@ class Analysis(BaseModel):
     location: ErrorLocation
 
 
-# correct      - their maths/explanation checks out
+# correct      - produced the goal itself (the fixed line, or the final answer)
+# progress     - answered a hint/sub-question correctly or showed understanding,
+#                but did not produce the goal itself (e.g. "yes" to a worked
+#                example, or a valid next step that isn't the final answer yet)
 # incorrect    - still wrong
 # confused     - they said they don't understand
 # question     - they asked something, rather than attempting the step
 # off_topic    - unrelated to the maths
 # wants_answer - they asked for the final answer outright
-Label = Literal["correct", "incorrect", "confused", "question", "off_topic", "wants_answer"]
+Label = Literal["correct", "progress", "incorrect", "confused", "question", "off_topic", "wants_answer"]
 Phase = Literal["awaiting_confirm", "fix_line", "finish", "explain", "done"]
 Language = Literal["English", "Hindi", "Hinglish"]
 
@@ -144,6 +147,9 @@ class SessionState(BaseModel):
     phase: Phase = "awaiting_confirm"
     ladder_level: int = 0
     stuck_count: int = 0
+    last_good_sympy: Optional[str] = None   # the student's latest verified line in the finish phase
+    last_good_kind: LineKind = "reasoning"
+    last_good_text: Optional[str] = None    # how the student wrote it, for the tutor's context
     history: List[HistoryItem] = []
     llm_calls: int = 0
     calls: List[dict] = []        # per-call log: task, model, seconds, cached, fallbacks, stage

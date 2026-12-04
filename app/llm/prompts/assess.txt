@@ -13,7 +13,13 @@ Tutor's last message: $last_tutor
 Student's reply: $student
 
 ## Labels (pick exactly one)
-- "correct": their reply is a correct piece of maths or reasoning that achieves the current goal.
+- "correct": their reply actually PRODUCES the goal itself - a correct rewrite of the line (fix_line) or the
+  correct final answer (finish) - not just a sign of understanding on the way there.
+- "progress": they answered a hint or sub-question correctly, or show real understanding, but have NOT yet
+  produced the goal itself. Examples: answering "yes" to the tutor's worked-example question is "progress",
+  not "correct" - they haven't written anything yet. Writing a valid next step that is not the final answer
+  (e.g. factoring one side correctly in the finishing phase) is "progress", not "correct". Explaining the
+  right idea in words without writing the corrected line/final answer is "progress".
 - "incorrect": they attempted the goal but it is still wrong.
 - "confused": they say they don't understand, or ask for the mistake/hint to be repeated differently.
 - "question": they ask a genuine question about the maths, rather than attempting the goal.

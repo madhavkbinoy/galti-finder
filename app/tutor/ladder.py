@@ -36,3 +36,25 @@ LEVELS = [
 ]
 
 MAX_LEVEL = 4
+
+# Same five names/moves as LEVELS, but every instruction points at the NEXT
+# step after the student's last correct line, not at fixing line {n} - used
+# once the phase moves to "finish" (see state_machine/responder, Phase 5a).
+FINISH_LEVELS = [
+    Level(0, "Point", "Probing",
+          "Ask what they think the next step is after their last correct line, or what they notice "
+          "about the expression or equation they now have. Do not say what the next step is."),
+    Level(1, "Why", "Focus",
+          "Ask ONE question about the concept the next step needs (e.g. the zero-product rule), so that "
+          "answering it reveals the next step. Do not state the rule."),
+    Level(2, "Parallel example", "Probing",
+          "Show the same move on a tiny example, using a different variable letter (e.g. y or t, never "
+          "the letter in their question) and different, simpler numbers, then ask them to apply the same "
+          "move to their own working."),
+    Level(3, "What", "Focus",
+          "Name exactly which operation produces the next step (e.g. \"take 2x out as a common factor\"), "
+          "but not the resulting line."),
+    Level(4, "Fix the step", "Telling",
+          "Show exactly ONE next step from the reference solution (never the final answer), explain in "
+          "one sentence why it is correct, then ask them to continue from there themselves."),
+]

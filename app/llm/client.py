@@ -42,6 +42,13 @@ _client = None
 _unavailable: Dict[str, float] = {}
 _unavailable_lock = threading.Lock()
 
+# Overloaded (503), timed-out and per-minute-limited models are benched only
+# briefly: Google's overloads come in short bursts, and benching every model in
+# a chain for a minute left a live session with nothing to call. If a whole
+# chain fails on transient errors, it is walked once more after a short pause.
+TRANSIENT_COOLDOWN_S = 20
+RETRY_PAUSE_S = 4
+
 # Set only inside `record_calls()`; lets service.py show the teacher a call log
 # without every caller having to thread a logging list through.
 _call_log: "ContextVar[Optional[List[dict]]]" = ContextVar("_call_log", default=None)
@@ -55,10 +62,11 @@ class _ModelFailure(Exception):
     """Internal: this model should be skipped for this call. `cooldown_until`
     is the new `_unavailable` deadline, or None to not mark it unavailable at all."""
 
-    def __init__(self, reason: str, cooldown_until: Optional[float]):
+    def __init__(self, reason: str, cooldown_until: Optional[float], transient: bool = False):
         super().__init__(reason)
         self.reason = reason
         self.cooldown_until = cooldown_until
+        self.transient = transient  # overload / timeout / network: worth one more try shortly
 
 
 def _get_client():
@@ -218,13 +226,14 @@ def _call_model(model: str, contents: list, config, task: str) -> dict:
             if kind == "quota_minute":
                 usage.record(task, model, "quota_minute", elapsed, limit=_quota_limit(exc))
                 if retried_quota:
-                    raise _ModelFailure("per-minute quota still exceeded", time.monotonic() + 60)
+                    raise _ModelFailure("per-minute quota still exceeded", time.monotonic() + TRANSIENT_COOLDOWN_S, transient=True)
                 retried_quota = True
                 time.sleep(min(delay, 20))
                 continue
             if kind == "unavailable":
                 usage.record(task, model, "unavailable", elapsed)
-                raise _ModelFailure(f"{exc.code} {exc.status or ''}".strip(), time.monotonic() + 60)
+                raise _ModelFailure(f"{exc.code} {exc.status or ''}".strip(), time.monotonic() + TRANSIENT_COOLDOWN_S,
+                                    transient=True)
             if kind == "not_found":
                 usage.record(task, model, "not_found", elapsed)
                 raise _ModelFailure(f"{exc.code} not found", float("inf"))
@@ -233,7 +242,7 @@ def _call_model(model: str, contents: list, config, task: str) -> dict:
         except (httpx.TransportError, TimeoutError):
             # covers connect errors, read errors and timeouts alike.
             usage.record(task, model, "network", time.monotonic() - attempt_start)
-            raise _ModelFailure("network error", time.monotonic() + 60)
+            raise _ModelFailure("network error", time.monotonic() + TRANSIENT_COOLDOWN_S, transient=True)
         except json.JSONDecodeError:
             usage.record(task, model, "bad_json", time.monotonic() - attempt_start)
             if retried_json:
@@ -261,6 +270,40 @@ def _log_call(task: str, model: str, seconds: float, cached: bool, fallbacks: Li
         log.append({"task": task, "model": model, "seconds": seconds, "cached": cached, "fallbacks": list(fallbacks)})
 
 
+def _walk_chain(task: str, chain: List[str], contents: list, config, fallbacks: List[str],
+                reasons: List[str], transient: List[str], ignore_cooldown: bool) -> Tuple[Optional[dict], str]:
+    """Tries each model in order; returns (result, model) or (None, ""). Models that
+    failed transiently are appended to `transient` so the caller can retry them."""
+    for index, model in enumerate(chain):
+        if not ignore_cooldown and _is_unavailable(model):
+            fallbacks.append(model)
+            reasons.append(f"{model}: unavailable")
+            continue
+        # Persistent skip: a daily-quota exhaustion recorded by an earlier
+        # process (the server, an eval run, a try_*.py script) wouldn't show
+        # up in this process's in-memory `_unavailable` yet, so check the
+        # on-disk ledger too before spending a call on a model we already
+        # know is dead for the rest of the quota day.
+        exhausted = usage.exhausted_until(model)
+        if exhausted is not None:
+            _mark_unavailable(model, time.monotonic() + max((exhausted - usage.now_utc()).total_seconds(), 0.0))
+            fallbacks.append(model)
+            reasons.append(f"{model}: daily quota exhausted (from a previous run)")
+            continue
+        try:
+            return _call_model(model, contents, config, task), model
+        except _ModelFailure as failure:
+            if failure.cooldown_until is not None:
+                _mark_unavailable(model, failure.cooldown_until)
+            if failure.transient:
+                transient.append(model)
+            fallbacks.append(model)
+            reasons.append(f"{model}: {failure.reason}")
+            next_model = chain[index + 1] if index + 1 < len(chain) else "no more models"
+            logger.warning("%s: %s %s, trying %s", task, model, failure.reason, next_model)
+    return None, ""
+
+
 # -- public API ------------------------------------------------------------
 
 def generate_json(task: str, variables: Dict[str, str], images: Optional[List[TaggedImage]] = None,
@@ -286,33 +329,17 @@ def generate_json(task: str, variables: Dict[str, str], images: Optional[List[Ta
     start = time.monotonic()
     fallbacks: List[str] = []
     reasons: List[str] = []
-    for index, model in enumerate(chain):
-        if _is_unavailable(model):
-            fallbacks.append(model)
-            reasons.append(f"{model}: unavailable")
-            continue
-        # Persistent skip: a daily-quota exhaustion recorded by an earlier
-        # process (the server, an eval run, a try_*.py script) wouldn't show
-        # up in this process's in-memory `_unavailable` yet, so check the
-        # on-disk ledger too before spending a call on a model we already
-        # know is dead for the rest of the quota day.
-        exhausted = usage.exhausted_until(model)
-        if exhausted is not None:
-            _mark_unavailable(model, time.monotonic() + max((exhausted - usage.now_utc()).total_seconds(), 0.0))
-            fallbacks.append(model)
-            reasons.append(f"{model}: daily quota exhausted (from a previous run)")
-            continue
-        try:
-            result = _call_model(model, contents, config, task)
-        except _ModelFailure as failure:
-            if failure.cooldown_until is not None:
-                _mark_unavailable(model, failure.cooldown_until)
-            fallbacks.append(model)
-            reasons.append(f"{model}: {failure.reason}")
-            next_model = chain[index + 1] if index + 1 < len(chain) else "no more models"
-            logger.warning("%s: %s %s, trying %s", task, model, failure.reason, next_model)
-            continue
+    transient: List[str] = []
+    result, model = _walk_chain(task, chain, contents, config, fallbacks, reasons, transient, ignore_cooldown=False)
+    if result is None and transient:
+        logger.warning("%s: every model failed on transient errors, retrying %s in %ss",
+                       task, ", ".join(transient), RETRY_PAUSE_S)
+        time.sleep(RETRY_PAUSE_S)
+        retry = list(transient)
+        transient.clear()
+        result, model = _walk_chain(task, retry, contents, config, fallbacks, reasons, transient, ignore_cooldown=True)
 
+    if result is not None:
         if cache_path is not None:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
             cache_path.write_text(json.dumps(result))

@@ -48,6 +48,24 @@ def find_leak(message: str, reference: Reference, diagnosis: Optional[Diagnosis]
     return None
 
 
+# Used when the model keeps leaking: a safe nudge that still matches the hint
+# level, so a blocked reply doesn't collapse into the same generic line.
+LEVEL_FALLBACK_EN = {
+    ("fix_line", 0): "Take another careful look at line {n}. What changes between line {n-1} and line {n}?",
+    ("fix_line", 1): "Think about the rule you used to get from line {n-1} to line {n}. Does it work for every "
+                     "possible value, or could it lose something?",
+    ("fix_line", 2): "Try the same step on a simpler equation with a different letter first. Does it still keep "
+                     "every solution?",
+    ("fix_line", 3): "Instead of the step you took on line {n}, try rewriting line {n-1} a different way, keeping "
+                     "every term. What do you get?",
+    ("fix_line", 4): "Start again from line {n-1} and rewrite it carefully, keeping every term. What do you get?",
+    ("finish", 0): "Nice, keep going from your last correct line. What do you think the next step is?",
+    ("finish", 1): "Which rule would help you take the next step from your last correct line?",
+    ("finish", 2): "Try the same move on a small example with a different letter, then do it on yours. What do you get?",
+    ("finish", 3): "Look for something every term has in common, and take it out. What's left?",
+    ("finish", 4): "Take it one small step at a time from your last correct line. What comes next?",
+}
+
 FALLBACK: Dict[Language, str] = {
     "English": "Take another careful look at line {n}. What changes between line {n-1} and line {n}?",
     "Hindi": "लाइन {n} को एक बार फिर ध्यान से देखो। लाइन {n-1} और लाइन {n} के बीच क्या बदलता है?",

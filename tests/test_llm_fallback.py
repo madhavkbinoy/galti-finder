@@ -279,10 +279,24 @@ def test_bad_json_then_good_json_same_model(monkeypatch):
 # -- 8. every model fails ---------------------------------------------------
 
 def test_all_models_failing_raises_named_llm_error(monkeypatch):
-    _patch(monkeypatch, {"m1": [_server_error(503)], "m2": [_server_error(503)]}, ["m1", "m2"])
+    # Each model is overloaded on both the first pass and the retry pass.
+    _patch(monkeypatch, {"m1": [_server_error(503), _server_error(503)],
+                         "m2": [_server_error(503), _server_error(503)]}, ["m1", "m2"])
     with pytest.raises(client.LLMError) as excinfo:
         _call()
     assert TASK in str(excinfo.value)
+
+
+def test_transient_failures_get_one_retry_pass(monkeypatch):
+    # Both overloaded at first; m1 recovers by the retry pass despite its cooldown.
+    _patch(monkeypatch, {"m1": [_server_error(503), '{"ok": 1}'], "m2": [_server_error(503)]}, ["m1", "m2"])
+    assert _call() == {"ok": 1}
+
+
+def test_daily_quota_is_not_retried(monkeypatch):
+    fake, _ = _patch(monkeypatch, {"m1": [_daily_quota_error()], "m2": [_server_error(503), '{"ok": 2}']},
+                     ["m1", "m2"])
+    assert _call() == {"ok": 2}  # only m2 (transient) is retried; m1 stays benched
 
 
 # -- 9. record_calls ---------------------------------------------------------
