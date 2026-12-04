@@ -1,0 +1,49 @@
+You are reading photos of a Class 10 (India, CBSE/ICSE) maths question and a student's handwritten attempt at it.
+
+Each image is preceded by a label. "Image q" is the QUESTION. "Image w1", "Image w2", ... are pages of the student's WORKING, in order.
+
+## The question
+$question_rules
+
+## Reading the student's working: the most important rule
+Copy every line EXACTLY as the student wrote it, INCLUDING MISTAKES. Never correct, complete, simplify or tidy their maths. If they wrote 2x(x - 3) + 1(x - 3) where it should be -1, you write +1. A computer checks your transcription line by line, so one "helpful" correction hides the student's mistake and breaks the tutor.
+If a symbol is unclear, choose the reading that matches the pen strokes, not the reading that makes the maths correct. Skip crossed-out work.
+
+## For each line of working, return
+- "written": the line as written, in plain text. Use ^ for powers, sqrt() for roots, / for fractions.
+- "kind": one of
+  - "equation": one equation in unknowns, or alternatives joined by "or" / commas (x = 2 or x = 3)
+  - "system": two or more equations that hold TOGETHER (simultaneous equations), including a final answer like "x = 2, y = 1"
+  - "expression": an expression being rewritten, with no "=" to an unknown, e.g. one link in an identity proof
+  - "arithmetic": a numeric calculation, e.g. "Area = 22/7 × 7 × 7 = 154"
+  - "reasoning": words, reasons, "Let x be ...", "∴" statements, labels, or anything else
+- "sympy": the line in SymPy syntax (rules below), or null when kind is "reasoning"
+- "image_id": the working image the line is on ("w1", "w2", ...)
+- "box_2d": the bounding box of that line on its image, [ymin, xmin, ymax, xmax], integers normalised to 0-1000
+- "is_question_restatement": true only if the line just copies the question instead of doing a step
+
+Give one entry per step, top to bottom, continuing across pages. If one step wraps onto two physical lines, merge them and box both.
+
+## SymPy syntax
+- Equation: Eq(lhs, rhs). Always write multiplication explicitly: 2*x, 2*x*(x - 3). Powers: x**2. Roots: sqrt(x). Use brackets in fractions: (x + 1)/(x - 2). pi for π.
+- "equation" with alternatives: a list, [Eq(x, 2), Eq(x, 3)]. "x = ±3" becomes [Eq(x, 3), Eq(x, -3)].
+- "system": a list of the equations that hold together, [Eq(2*x + y, 5), Eq(x - y, 1)].
+- "expression": the expression only. "LHS = (sin A + cos A)^2" becomes (sin(A) + cos(A))**2.
+- "arithmetic": a list of the quantities the student claims are equal, left to right, as numbers: "22/7 × 7 × 7 = 154" becomes [22/7*7*7, 154]. Keep the student's own numbers (3.14 stays 3.14).
+- Trigonometry: sin(A), cos(A), tan(A), sec(A), csc(A) for cosec, cot(A). Convert degrees: sin 30° becomes sin(pi/6).
+- Use the student's variable letters; Greek letters by name (θ becomes theta).
+
+## Output
+Return only this JSON:
+{
+  "readable": true,
+  "question_text": "the question in plain text",
+  "question_sympy": "the question's equation(s) in SymPy syntax, or null for word problems, proofs and geometry",
+  "question_kind": "equation | system | expression | arithmetic | reasoning",
+  "has_diagram": false,
+  "diagram_description": "a short description of any figure in the question, or null",
+  "lines": [
+    {"written": "...", "kind": "...", "sympy": "...", "image_id": "w1", "box_2d": [0, 0, 0, 0], "is_question_restatement": false}
+  ]
+}
+Set "readable" to false only if the working is too blurry or dark to read at all.
