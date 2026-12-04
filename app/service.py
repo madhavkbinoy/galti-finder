@@ -103,7 +103,9 @@ def _guarded_reply(state: SessionState, directive, reply: TutorReply,
                          directive.allow_corrected_step, phase, student_text)
         if leak is None:
             return reply
-        extra = (f"Your previous draft revealed '{leak}'. Rewrite it without revealing that. "
+        extra = (f"Your previous draft revealed '{leak}'. Rewrite it without writing that. "
+                "If you need to mention a value of the unknown, describe it in words "
+                "(e.g. 'when x is zero') and don't say whether it is a solution. "
                 "If you used a worked example, change its variable letter and numbers.")
         reply = respond(state, directive, student_message, extra=extra)
 
