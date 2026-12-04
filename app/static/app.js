@@ -529,24 +529,6 @@
     ctx.stroke();
   }
 
-  function drawTick(ctx, rect, canvasWidth) {
-    const r = 8;
-    let cx = rect.x + rect.w + r + 6;
-    if (cx + r > canvasWidth) cx = rect.x + rect.w - r - 2; // no room on the right: just inside
-    const cy = rect.y + rect.h / 2;
-    ctx.fillStyle = "rgba(47, 143, 82, 0.9)";
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = "#fff";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(cx - 3.5, cy);
-    ctx.lineTo(cx - 1, cy + 3);
-    ctx.lineTo(cx + 4, cy - 3);
-    ctx.stroke();
-  }
-
   // The "Look here" tag goes beside the box (right, else left, else below),
   // never above it, where it covered the student's previous line.
   function drawSideTag(ctx, rect, text, color, canvasWidth) {
@@ -953,14 +935,6 @@
       });
       return;
     }
-
-    // A small tick beside each line SymPy checked as correct (not a box,
-    // which read like a second highlighted mistake).
-    lines.forEach((line) => {
-      if (!line.box_2d || line.sympy_ok !== true) return;
-      if (loc && loc.line === line.index) return;
-      drawTick(ctx, boxToRect(line.box_2d, canvas), canvas.width / dpr);
-    });
 
     if (loc && loc.line && loc.box_2d && loc.image_id === imageId && loc.mode !== "no_error") {
       const color = loc.mode === "ask_to_explain" ? "#b8791a" : "#c2342f";
