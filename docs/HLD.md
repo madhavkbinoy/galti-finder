@@ -245,7 +245,7 @@ An image call on the free tier takes about 15–20 s. Two measures keep the wait
    - working photo(s) with editable transcribed lines
    - "Looks right" button
 3. **Tutor:**
-   - **"Find it yourself first":** line buttons instead of chat, no box or ticks, until the student guesses right, says "not sure", or misses twice; then the reveal animates in (a "You found it!" badge on a correct guess)
+   - **"Find it yourself first":** line buttons instead of chat, no red box, until the student guesses right, says "not sure", or misses twice; then the reveal animates in (a "You found it!" badge on a first-try correct guess)
    - question thumbnail (tap to expand a diagram)
    - working page(s) with a red box on the error line, drawn on the correct page (fallback: highlight the line in the list)
    - chat panel
