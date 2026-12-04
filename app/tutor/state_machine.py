@@ -40,6 +40,8 @@ SITUATIONS = {
     "solved": "Celebrate briefly, then state the takeaway as \"Remember: ...\". No question.",
     "explained": "Their work is completely correct. Thank them and confirm their understanding of their method. "
                  "Do not suggest re-checking anything or hint at any mistake: there is none. No question.",
+    "spotted": "They found the broken line themselves. Praise that specifically (finding your own mistake is "
+              "a real skill), then apply the current level without saying what the mistake is.",
 }
 
 
@@ -48,15 +50,35 @@ def _directive(phase: Phase, level: int, situation: str) -> Directive:
     return Directive(level=level, phase=phase, situation=situation, allow_corrected_step=allow)
 
 
-def start(location: ErrorLocation) -> Tuple[Phase, int, Directive]:
+def start(location: ErrorLocation, spot_first: bool = False) -> Tuple[Phase, int, Directive]:
+    """`spot_first` only matters for the ordinary tutor case: the student is
+    asked to find the broken line themselves before it is shown (Phase 5b).
+    Skipped when SymPy and the AI disagree (ask_to_explain) or the work is
+    correct (no_error) - there is nothing to hunt for in either case."""
     if location.mode == "no_error":
         phase, situation = "explain", "no_error"
     elif location.mode == "ask_to_explain":
         phase, situation = "fix_line", "ask_to_explain"
+    elif spot_first:
+        phase, situation = "spot", "spot_prompt"
     else:
         phase, situation = "fix_line", "opening"
     level = 0
     return phase, level, _directive(phase, level, situation)
+
+
+def spot_guess(error_line: int, guess: Optional[int], attempts: int) -> Tuple[str, Phase, int]:
+    """The student's guess at which line is broken, before it is revealed.
+    Returns (result, new_phase, new_attempts): "found" on the right line,
+    "revealed" when they say they're not sure or have already missed once,
+    "try_again" on a first wrong guess (templated message, stays in "spot")."""
+    if guess == error_line:
+        return "found", "fix_line", attempts
+    if guess is None:
+        return "revealed", "fix_line", attempts
+    if attempts == 0:
+        return "try_again", "spot", 1
+    return "revealed", "fix_line", attempts + 1
 
 
 def _effective_fix_label(assessment: Assessment, verified: Optional[bool], fix_checkable: bool) -> str:

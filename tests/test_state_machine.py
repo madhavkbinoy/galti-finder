@@ -1,6 +1,6 @@
 from app.models import Assessment, ErrorLocation
 from app.tutor.ladder import MAX_LEVEL
-from app.tutor.state_machine import next_turn, start
+from app.tutor.state_machine import next_turn, spot_guess, start
 
 
 def _assess(label, sympy="x", kind="equation") -> Assessment:
@@ -24,6 +24,48 @@ def test_start_ask_to_explain():
 def test_start_tutor():
     phase, level, directive = start(ErrorLocation(mode="tutor"))
     assert phase == "fix_line" and level == 0 and directive.situation == "opening"
+
+
+# --- Phase 5b: "find it yourself first" (spot stage) -------------------------
+
+def test_start_spot_first_enters_the_spot_stage():
+    phase, level, directive = start(ErrorLocation(mode="tutor"), spot_first=True)
+    assert phase == "spot" and level == 0 and directive.situation == "spot_prompt"
+
+
+def test_start_without_spot_first_is_unchanged():
+    phase, level, directive = start(ErrorLocation(mode="tutor"), spot_first=False)
+    assert phase == "fix_line" and directive.situation == "opening"
+
+
+def test_start_ask_to_explain_skips_the_spot_stage_even_when_enabled():
+    phase, level, directive = start(ErrorLocation(mode="ask_to_explain"), spot_first=True)
+    assert phase == "fix_line" and directive.situation == "ask_to_explain"
+
+
+def test_start_no_error_skips_the_spot_stage_even_when_enabled():
+    phase, level, directive = start(ErrorLocation(mode="no_error"), spot_first=True)
+    assert phase == "explain" and directive.situation == "no_error"
+
+
+def test_spot_guess_found():
+    result, phase, attempts = spot_guess(2, 2, 0)
+    assert result == "found" and phase == "fix_line" and attempts == 0
+
+
+def test_spot_guess_not_sure_reveals():
+    result, phase, attempts = spot_guess(2, None, 0)
+    assert result == "revealed" and phase == "fix_line" and attempts == 0
+
+
+def test_spot_guess_first_wrong_guess_tries_again():
+    result, phase, attempts = spot_guess(2, 1, 0)
+    assert result == "try_again" and phase == "spot" and attempts == 1
+
+
+def test_spot_guess_second_wrong_guess_reveals():
+    result, phase, attempts = spot_guess(2, 3, 1)
+    assert result == "revealed" and phase == "fix_line" and attempts == 2
 
 
 # --- fix_line --------------------------------------------------------------

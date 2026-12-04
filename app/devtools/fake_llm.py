@@ -125,6 +125,9 @@ def _reply_response(variables):
     if variables.get("extra"):
         message = (f"Let's slow down and look at line {error_line_no} again, comparing it with the line "
                    "right before it. What is different between the two?")
+    elif "found the broken line themselves" in situation:
+        message = (f"Nice spotting - line {error_line_no} really is the one that broke, and finding that "
+                   "yourself is half the battle. Now, what do you think went wrong there?")
     elif "Celebrate briefly" in situation:
         message = f"Nicely done reaching that final answer! Remember: {takeaway}"
     elif "ask them to finish the problem" in situation:

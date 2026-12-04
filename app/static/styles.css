@@ -348,6 +348,20 @@ textarea:focus, select:focus, input:focus { outline: 2px solid var(--ink-blue); 
 .location-badge.mode-ask_to_explain { background: var(--amber-soft); color: var(--amber); }
 .location-badge.mode-no_error { background: var(--green-soft); color: var(--green); }
 
+.found-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-weight: 700;
+  font-size: 0.85rem;
+  padding: 0.4rem 0.8rem;
+  border-radius: 999px;
+  width: fit-content;
+  background: var(--green-soft);
+  color: var(--green);
+  animation: bubble-in var(--dur) var(--ease);
+}
+
 .tutor-images { display: flex; flex-direction: column; gap: 1rem; }
 .fallback-lines-list { padding-left: 1.2rem; font-family: "SF Mono", Menlo, monospace; font-size: 0.9rem; }
 .fallback-lines-list li.flagged { color: var(--red); font-weight: 700; }
@@ -375,6 +389,24 @@ textarea:focus, select:focus, input:focus { outline: 2px solid var(--ink-blue); 
 .hint-step.current .hint-dot { background: var(--red); border-color: var(--red); transform: scale(1.25); }
 .hint-label { font-size: 0.72rem; color: var(--ink-soft); font-weight: 600; }
 .hint-step.current .hint-label, .hint-step.done .hint-label { color: var(--ink-blue-dark); }
+
+/* "find it yourself first" (spot stage): a small badge instead of the ladder
+   meter, since there is no hint level yet - the student hasn't been given
+   one. */
+.hint-meter-spot {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  background: var(--paper-card);
+  border-radius: var(--radius);
+  padding: 0.6rem 1rem;
+  box-shadow: var(--shadow);
+  font-weight: 700;
+  font-size: 0.85rem;
+  color: var(--ink-blue-dark);
+  width: fit-content;
+}
+.hint-meter-spot::before { content: "\1F50E"; }
 
 /* chat */
 
@@ -447,6 +479,41 @@ textarea:focus, select:focus, input:focus { outline: 2px solid var(--ink-blue); 
   resize: none;
   max-height: 6rem;
 }
+
+/* "find it yourself first": line buttons above the (disabled) chat input */
+
+.spot-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.85rem 1rem;
+  border-top: 1px solid var(--paper-line);
+}
+.spot-instructions { margin: 0; font-weight: 600; font-size: 0.9rem; color: var(--ink-blue-dark); }
+.spot-lines { display: flex; flex-direction: column; gap: 0.4rem; max-height: 180px; overflow-y: auto; }
+.spot-line-btn {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  text-align: left;
+  font: inherit;
+  font-size: 0.9rem;
+  border: 1.5px solid var(--paper-line);
+  background: #fff;
+  color: var(--ink);
+  border-radius: var(--radius-sm);
+  padding: 0.5rem 0.7rem;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+.spot-line-btn:hover, .spot-line-btn:focus-visible { border-color: var(--ink-blue); background: var(--ink-blue-soft); }
+.spot-line-btn .spot-line-number { font-weight: 700; color: var(--ink-blue); flex-shrink: 0; }
+.spot-line-btn.tried, .spot-line-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  text-decoration: line-through;
+}
+.spot-line-btn.tried:hover, .spot-line-btn:disabled:hover { border-color: var(--paper-line); background: #fff; }
 
 /* done card */
 

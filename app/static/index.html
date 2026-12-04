@@ -138,6 +138,7 @@
         </div>
 
         <div class="location-badge" id="location-badge" hidden></div>
+        <div class="found-badge" id="found-badge" hidden>You found it! &#127881;</div>
 
         <div class="tutor-images" id="tutor-images"></div>
 
@@ -153,6 +154,7 @@
           <div class="hint-step" data-level="3"><span class="hint-dot"></span><span class="hint-label">What</span></div>
           <div class="hint-step" data-level="4"><span class="hint-dot"></span><span class="hint-label">Fix</span></div>
         </div>
+        <div class="hint-meter-spot" id="hint-meter-spot" aria-label="Find it yourself first" hidden>Find it</div>
       </div>
 
       <div class="tutor-right">
@@ -161,6 +163,11 @@
           <div class="typing-indicator" id="typing-indicator" hidden>
             <span class="typing-label">Tutor is typing</span>
             <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+          </div>
+          <div class="spot-panel" id="spot-panel" hidden>
+            <p class="spot-instructions">Which line do you think went wrong?</p>
+            <div class="spot-lines" id="spot-lines"></div>
+            <button type="button" class="btn btn-secondary btn-large" id="spot-not-sure-btn">Not sure, show me</button>
           </div>
           <form id="chat-form" class="chat-input-row">
             <textarea id="chat-input" rows="1" placeholder="Type your reply&hellip;" aria-label="Your reply"></textarea>

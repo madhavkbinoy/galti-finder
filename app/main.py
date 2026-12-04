@@ -77,6 +77,18 @@ def _line_payload(line, with_sympy_ok: bool) -> dict:
     return payload
 
 
+# A ✗ mark (or even a ✓) would give the broken line away during the spot
+# stage, so every line's sympy_ok is nulled out rather than omitted.
+SPOT_LOCATION = {"mode": "spot", "line": None, "image_id": None, "box_2d": None,
+                 "source": "none", "confident": False}
+
+
+def _hidden_line_payload(line) -> dict:
+    payload = _line_payload(line, with_sympy_ok=True)
+    payload["sympy_ok"] = None
+    return payload
+
+
 def _last_student_item(state):
     for item in reversed(state.history):
         if item.role == "student":
@@ -100,6 +112,11 @@ class ConfirmRequest(BaseModel):
 class TurnRequest(BaseModel):
     session_id: str
     message: str
+
+
+class SpotRequest(BaseModel):
+    session_id: str
+    line: Optional[int] = None
 
 
 # --- routes ----------------------------------------------------------------------
@@ -139,13 +156,19 @@ async def api_confirm(body: ConfirmRequest):
 
     opening = state.history[-1].text if state.history else ""
     level = LEVELS[state.ladder_level]
+    is_spot = state.phase == "spot"
+    lines = [_hidden_line_payload(line) if is_spot else _line_payload(line, with_sympy_ok=True)
+            for line in state.transcript.lines]
+    location = SPOT_LOCATION if is_spot else (state.location.model_dump() if state.location else None)
+
     return {
-        "lines": [_line_payload(line, with_sympy_ok=True) for line in state.transcript.lines],
-        "location": state.location.model_dump() if state.location else None,
+        "lines": lines,
+        "location": location,
         "phase": state.phase,
         "level": state.ladder_level,
         "level_name": level.name,
         "message": opening,
+        "spot": is_spot,
     }
 
 
@@ -164,6 +187,25 @@ async def api_turn(body: TurnRequest):
         "verified": student_item.verified if student_item else None,
         "done": state.phase == "done",
         "takeaway": state.diagnosis.takeaway if state.phase == "done" and state.diagnosis else None,
+    }
+
+
+@app.post("/api/spot")
+async def api_spot(body: SpotRequest):
+    state, tutor_item, result = service.spot(body.session_id, body.line)
+    level = LEVELS[state.ladder_level]
+    revealed = result in ("found", "revealed")
+
+    return {
+        "message": tutor_item.text,
+        "phase": state.phase,
+        "level": state.ladder_level,
+        "level_name": level.name,
+        "spot_result": result,
+        "attempts": state.spot_attempts,
+        "location": state.location.model_dump() if revealed and state.location else None,
+        "lines": ([_line_payload(line, with_sympy_ok=True) for line in state.transcript.lines]
+                 if revealed else None),
     }
 
 

@@ -9,6 +9,21 @@ An AI maths tutor for Class 10 students. A student uploads a photo of a question
 
 ---
 
+## Why this isn't a regular AI tutor
+
+Most "AI tutors" are a chat window in front of a model that will, sooner or later, just tell the student the answer. Galti Finder is built so that can't happen, in code, not just in a prompt:
+
+- **SymPy checks every step and overrides the AI.** A deterministic maths engine verifies each line follows from the one before; if the AI's judgement disagrees with SymPy on a line SymPy can check, SymPy wins.
+- **Two independent judges, and asking to explain when they disagree.** The error location comes from SymPy *and* a separate Gemini diagnosis. When they disagree (or SymPy can't check that kind of step), the tutor doesn't guess — it asks the student to explain the step instead of declaring an error.
+- **A red box on the student's own photo**, not a re-typed transcript — it's their line, circled.
+- **Find it yourself first.** Before the error is ever shown, the student is asked which line they think is wrong. Hunting for your own mistake is metacognition, and it costs zero AI calls — it's pure code.
+- **The answer filter is enforced in code, not asked of the model nicely.** Every hint is scanned for the final answer (and the corrected line, before the last hint level) before it reaches the student; a leak gets regenerated, then falls back to a safe templated nudge.
+- **A blind reference solve.** The reference solution is produced *without* ever seeing the student's attempt, so it isn't anchored by their mistake.
+- **A confirm screen.** The student checks and fixes misread handwriting before any tutoring starts, because the biggest failure mode is the AI misreading the page, not misjudging the maths.
+- **Free-tier fallback.** Runs entirely on Gemini's free tier via per-task model chains with automatic fallback, a usage ledger, and a zero-quota fake-AI mode for development — no billing required.
+
+---
+
 ## Setup
 
 Requirements: Python 3.9+ and a free Gemini API key from [Google AI Studio](https://aistudio.google.com).
@@ -32,13 +47,14 @@ Open **http://localhost:8000**.
 GALTI_FAKE_LLM=1 uvicorn app.main:app --port 8000
 ```
 
-**Tests** (no network needed): `python -m pytest -q tests` (146 tests).
+**Tests** (no network needed): `python -m pytest -q tests` (168 tests).
 
 ### Using it
 1. Choose how the question is given: **photo**, **on the same page** as the working, or **typed**.
 2. Add 1–3 photos of the working. Use the rotate buttons so the writing reads upright.
 3. Check the lines it read and fix any misreads (not your maths!).
-4. Chat with the tutor. **Teacher view** (top right) shows what's happening behind the scenes.
+4. **Find it yourself first:** tap the line you think went wrong before the tutor shows you.
+5. Chat with the tutor. **Teacher view** (top right) shows what's happening behind the scenes.
 
 ---
 
@@ -70,6 +86,7 @@ photos ──► Transcribe (Gemini vision) ──► Confirm screen (student fi
 | **SymPy check** | Deterministically checks each line against the previous one: same solution set for equations, same joint solution for systems, equal value for expressions, correct numbers for arithmetic lines. Catches sign slips, lost roots (dividing by *x*), (a+b)² = a²+b², and so on. | Code |
 | **Diagnose** | Finds the earliest wrong line (or −1), describes the specific misconception, notes what was right before it, and stores the corrected step privately. | Gemini |
 | **Locate** | Combines both verdicts with fixed rules. If they **agree**, the box is red and confident. SymPy wins on lines it can check; Gemini covers proofs and word problems. If they **disagree**, the tutor asks the student to explain the step instead of declaring an error. | Code |
+| **Find it yourself first** | Before the box is shown, the student is asked which line they think is wrong. A right guess skips straight to coaching; a wrong one gets a templated nudge ("the mistake comes later" / "before line k") and a second guess. Pure code, no AI call — it even saves one when the student finds it. Skipped when the location is uncertain or the work is correct. | Code |
 | **Tutor loop** | Each reply is labelled (correct / progress / incorrect / confused / question / off-topic / wants the answer). **SymPy checks any maths the student writes, and its verdict overrides the AI's label.** A state machine picks the stage and hint level; Gemini writes the hint. | Both |
 | **Leak guard** | Before any hint is shown, code checks it for the final answer (or the corrected line, before the last level). If found, the hint is regenerated, then falls back to a safe nudge. | Code |
 
@@ -144,7 +161,7 @@ app/
   static/            frontend (plain HTML/CSS/JS, KaTeX)
 eval/                eval cases and runner
 scripts/             try_transcribe, try_analyse, sim_chat, quota, sample generators
-tests/               146 offline tests
+tests/               168 offline tests
 docs/HLD.md          design document
 ```
 

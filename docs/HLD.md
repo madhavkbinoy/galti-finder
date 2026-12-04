@@ -56,6 +56,7 @@ galti-finder/
 │   ├── tutor/               # runs once per student message
 │   │   ├── ladder.py
 │   │   ├── state_machine.py
+│   │   ├── spot.py          # templated "find it yourself first" messages, no AI
 │   │   ├── assessor.py
 │   │   ├── verification.py  # SymPy check of the student's fix / final answer
 │   │   ├── responder.py
@@ -142,7 +143,7 @@ Rules:
 |---|---|---|---|
 | `ladder.py` | Five levels: **0 Point → 1 Why → 2 Parallel example → 3 What → 4 Fix the step**, each with a move type (Probing / Focus / Telling). Two sets of instructions: `LEVELS` for fixing the broken line, `FINISH_LEVELS` for each next step afterwards. Parallel examples use a different letter and numbers. Level 4 shows only the corrected line (or one next step). No level reveals the final answer. | constants | No |
 | `assessor.py` | **Call A.** Labels the student's message: `correct` (produced the goal itself) / `progress` (answered a hint question or wrote a valid step, but not the goal) / `incorrect` / `confused` / `question` / `off_topic` / `wants_answer`. Extracts any maths as SymPy. | message + summary → `Assessment` | Gemini (small) |
-| `state_machine.py` | 1. A SymPy verdict on the student's maths overrides the AI label.<br>2. **Stage changes need SymPy when the maths is checkable:** `fix_line → finish` only when SymPy confirms the rewritten line; `finish → done` only when SymPy confirms the final answer. An unverified "correct" counts as `progress`.<br>3. Transitions in both stages:<br>• progress → same level, nudge towards the goal<br>• incorrect or confused → level +1 (simpler language when confused)<br>• question → answer it, same level<br>• off-topic → redirect<br>• wants answer → kind refusal, level +1<br>4. Entering `finish` resets the level to 0. Phases: `awaiting_confirm → fix_line → finish → done` (or `explain → done` for correct work). | `Assessment` + state → new state + `Directive` | No |
+| `state_machine.py` | 1. A SymPy verdict on the student's maths overrides the AI label.<br>2. **Stage changes need SymPy when the maths is checkable:** `fix_line → finish` only when SymPy confirms the rewritten line; `finish → done` only when SymPy confirms the final answer. An unverified "correct" counts as `progress`.<br>3. Transitions in both stages:<br>• progress → same level, nudge towards the goal<br>• incorrect or confused → level +1 (simpler language when confused)<br>• question → answer it, same level<br>• off-topic → redirect<br>• wants answer → kind refusal, level +1<br>4. Entering `finish` resets the level to 0. Phases: `awaiting_confirm → spot → fix_line → finish → done` (or `explain → done` for correct work). The `spot` stage ("find it yourself first") is skipped for `ask_to_explain`/`no_error` and can be switched off with `GALTI_SPOT_FIRST=0`. | `Assessment` + state → new state + `Directive` | No |
 | `responder.py` | **Call B.** One JSON response with a hidden plan (error type → strategy → intention) and the reply. Context: compact state summary, the private reference solution, the student's last verified line, working image(s), plus the question image if it has a diagram. Reply rules: at most 3 sentences, one question, quote the student's own line, values in words ("when x is zero") rather than `x = 0`, chosen language. The takeaway rule is only passed in once the problem is solved; for correct work the tutor is told there is no mistake. | `Directive` + summary + images → `TutorReply` | Gemini |
 | `leak_guard.py` | Checks the reply for any form of the final answer, and for the corrected step at levels below 4, ignoring anything the student already wrote themselves. On a hit, regenerates up to twice, then falls back to a safe nudge matched to the hint level. | reply + state → pass/fail | No |
 
@@ -189,9 +190,10 @@ SessionState  {
 | Endpoint | Input | Does | Gemini calls |
 |---|---|---|---|
 | `POST /api/upload` | `question_mode` (photo / same_page / typed), `question_photo?`, `question_text?`, `working_photos[1..3]`, `language`, `student_question?` | Validates the question is present; prepares images; transcribes; creates the session. Returns images, question text and lines with boxes for the confirm screen. | 1 |
-| `POST /api/confirm` | `session_id`, edited question text, edited lines | Solve → diagnose + SymPy → locate → opening message | 3 |
-| `POST /api/turn` | `session_id`, `message` | Assess → state machine → reply → leak guard | 2 (+1 if regenerated) |
-| `GET /api/session/{id}/teacher` | — | Teacher view data | 0 |
+| `POST /api/confirm` | `session_id`, edited question text, edited lines | Solve → diagnose + SymPy → locate. With `spot_first` on (default), the location and every `sympy_ok` are hidden and phase is `spot`, templated prompt only, no opening AI call; otherwise an AI opening message as before. | 2 (spot) or 3 |
+| `POST /api/spot` | `session_id`, `line` (or `null` for "not sure") | Pure-code `spot_guess`: right line or "not sure" → reveal (AI opening-style reply, phase `fix_line`); first wrong guess → templated "try again" nudge, stays `spot`; second wrong guess → reveal. | 0 (try again) or 1 (reveal) |
+| `POST /api/turn` | `session_id`, `message` | Assess → state machine → reply → leak guard. 400 while phase is `spot`. | 2 (+1 if regenerated) |
+| `GET /api/session/{id}/teacher` | — | Teacher view data (incl. `spot_attempts`) | 0 |
 
 ## 8. Flows
 
@@ -243,6 +245,7 @@ An image call on the free tier takes about 15–20 s. Two measures keep the wait
    - working photo(s) with editable transcribed lines
    - "Looks right" button
 3. **Tutor:**
+   - **"Find it yourself first":** line buttons instead of chat, no box or ticks, until the student guesses right, says "not sure", or misses twice; then the reveal animates in (a "You found it!" badge on a correct guess)
    - question thumbnail (tap to expand a diagram)
    - working page(s) with a red box on the error line, drawn on the correct page (fallback: highlight the line in the list)
    - chat panel
@@ -311,6 +314,7 @@ Each task starts on a different model so quotas drain in parallel. Overrides: `G
 | Takeaway available in every reply | **Only passed to the model once solved** | The model stated the rule before the student had finished |
 | — | **Values written in words** in hints | "x = 0" is half the answer, so hints mentioning it were blocked |
 | — | **Demo-mode banner** (`/api/mode`) | Fake mode looked like the app misreading the photo |
+| — | **"Find it yourself first" spot stage** (`tutor/spot.py`, `POST /api/spot`) | Hunting for your own mistake before it's shown is metacognition and the strongest "not a regular AI tutor" moment; pure code, so it costs no quota and can be switched off with `GALTI_SPOT_FIRST=0` |
 
 ## Appendix A: Who does what
 

@@ -28,11 +28,16 @@
     levelName: "",
     done: false,
 
+    spotActive: false, // "find it yourself first": true between confirm and the reveal
+    spotTried: [],      // wrongly-guessed line indices this stage, so their buttons stay muted
+
     teacherOpen: false,
     lastFailedRetry: null, // function to call when the user presses Retry
   };
 
   let slotCounter = 0;
+  let revealOpacity = 1; // fades 0->1 when the box is revealed after the spot stage
+  const CHAT_PLACEHOLDER_DEFAULT = "Type your reply…";
 
   // ------------------------------------------------------------------
   // Small DOM helpers
@@ -548,7 +553,13 @@
   // Screen 2: confirm
   // ------------------------------------------------------------------
 
-  const confirmHighlight = { imageId: null, index: null };
+  const lineHighlight = { imageId: null, index: null };
+
+  function setLineHighlight(imageId, index) {
+    lineHighlight.imageId = imageId;
+    lineHighlight.index = index;
+    redrawAllOverlays();
+  }
 
   function buildConfirmScreen() {
     overlays.length = 0;
@@ -584,14 +595,14 @@
       list.appendChild(row);
       const input = row.querySelector("input");
       const highlight = () => {
-        confirmHighlight.imageId = line.image_id;
-        confirmHighlight.index = line.index;
+        lineHighlight.imageId = line.image_id;
+        lineHighlight.index = line.index;
         row.classList.add("active");
         redrawAllOverlays();
       };
       const unhighlight = () => {
-        confirmHighlight.imageId = null;
-        confirmHighlight.index = null;
+        lineHighlight.imageId = null;
+        lineHighlight.index = null;
         row.classList.remove("active");
         redrawAllOverlays();
       };
@@ -613,7 +624,7 @@
     lines.forEach((line) => {
       if (!line.box_2d) return;
       const rect = boxToRect(line.box_2d, canvas);
-      const isActive = confirmHighlight.index === line.index;
+      const isActive = lineHighlight.index === line.index;
       drawRoundedRect(ctx, rect.x, rect.y, rect.w, rect.h, 6, isActive ? "#2c4d78" : "rgba(44, 77, 120, 0.35)", isActive ? 3 : 1.5);
       ctx.fillStyle = isActive ? "#2c4d78" : "rgba(44, 77, 120, 0.6)";
       ctx.font = "700 11px -apple-system, Arial, sans-serif";
@@ -658,6 +669,9 @@
     state.phase = data.phase;
     state.level = data.level;
     state.levelName = data.level_name;
+    state.spotActive = data.spot === true;
+    state.spotTried = [];
+    revealOpacity = 1;
     buildTutorScreen();
     appendChatBubble("tutor", data.message);
     showScreen("tutor");
@@ -672,7 +686,7 @@
     overlays.length = 0;
     $("chat-messages").innerHTML = "";
     setHidden($("done-card"), true);
-    setHidden($("chat-form"), false);
+    setHidden($("found-badge"), true);
 
     $("tutor-question-text").textContent = state.question.text || "";
     const questionImage = state.images.find((img) => img.role === "question");
@@ -685,9 +699,146 @@
       setHidden(thumbBtn, true);
     }
 
+    renderTutorImages();
+
+    if (state.spotActive) {
+      enterSpotMode();
+    } else {
+      exitSpotMode();
+      renderLocationBadge();
+      updateHintMeter(state.level);
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // "Find it yourself first" (spot stage, BUILD_PLAN "Phase 5b")
+  // ------------------------------------------------------------------
+
+  function enterSpotMode() {
+    setHidden($("location-badge"), true);
+    setHidden($("found-badge"), true);
+    setHidden($("hint-meter"), true);
+    setHidden($("hint-meter-spot"), false);
+    setHidden($("spot-panel"), false);
+    $("chat-input").disabled = true;
+    $("chat-input").placeholder = "Tap the line you think went wrong";
+    $("chat-send-btn").disabled = true;
+    renderSpotLines();
+  }
+
+  function exitSpotMode() {
+    setHidden($("hint-meter-spot"), true);
+    setHidden($("hint-meter"), false);
+    setHidden($("spot-panel"), true);
+    $("chat-input").disabled = false;
+    $("chat-input").placeholder = CHAT_PLACEHOLDER_DEFAULT;
+    $("chat-send-btn").disabled = false;
+  }
+
+  function renderSpotLines() {
+    const container = $("spot-lines");
+    container.innerHTML = "";
+    state.lines.forEach((line) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "spot-line-btn";
+      btn.dataset.index = String(line.index);
+      btn.innerHTML =
+        `<span class="spot-line-number">Line ${line.index}:</span>` +
+        `<span class="spot-line-text">$${line.written}$</span>`;
+      if (state.spotTried.includes(line.index)) {
+        btn.classList.add("tried");
+        btn.disabled = true;
+      }
+      const onEnter = () => setLineHighlight(line.image_id, line.index);
+      const onLeave = () => setLineHighlight(null, null);
+      btn.addEventListener("mouseenter", onEnter);
+      btn.addEventListener("focus", onEnter);
+      btn.addEventListener("mouseleave", onLeave);
+      btn.addEventListener("blur", onLeave);
+      btn.addEventListener("click", () => submitSpotGuess(line.index));
+      container.appendChild(btn);
+      renderMath(btn);
+    });
+  }
+
+  function disableSpotButtons(disabled) {
+    document.querySelectorAll(".spot-line-btn").forEach((btn) => {
+      const tried = state.spotTried.includes(Number(btn.dataset.index));
+      btn.disabled = disabled || tried;
+    });
+    $("spot-not-sure-btn").disabled = disabled;
+  }
+
+  async function submitSpotGuess(line) {
+    hideError();
+    appendChatBubble("student", line === null ? "I'm not sure" : `I think it's line ${line}`);
+    disableSpotButtons(true);
+
+    const retry = () => submitSpotGuess(line);
+    try {
+      const data = await apiCall("/api/spot", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: state.sessionId, line }),
+      });
+      onSpotSuccess(data, line);
+    } catch (err) {
+      disableSpotButtons(false);
+      showError(err.message, retry);
+    }
+  }
+
+  $("spot-not-sure-btn").addEventListener("click", () => submitSpotGuess(null));
+
+  function onSpotSuccess(data, guessedLine) {
+    appendChatBubble("tutor", data.message);
+    state.phase = data.phase;
+    state.level = data.level;
+    state.levelName = data.level_name;
+
+    if (data.spot_result === "try_again") {
+      if (guessedLine !== null) state.spotTried.push(guessedLine);
+      renderSpotLines();
+      setLineHighlight(null, null);
+      return;
+    }
+
+    // "found" or "revealed": the mystery is over, show everything.
+    state.location = data.location;
+    state.lines = data.lines;
+    state.spotActive = false;
+    setLineHighlight(null, null);
+    exitSpotMode();
     renderLocationBadge();
+    revealErrorBox(data.spot_result === "found");
+    refreshTeacherViewIfOpen();
+  }
+
+  function prefersReducedMotion() {
+    return window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  }
+
+  function revealErrorBox(foundByStudent) {
+    overlays.length = 0;
     renderTutorImages();
     updateHintMeter(state.level);
+    setHidden($("found-badge"), !foundByStudent);
+
+    if (prefersReducedMotion()) {
+      revealOpacity = 1;
+      redrawAllOverlays();
+      return;
+    }
+    const duration = 320;
+    const start = performance.now();
+    revealOpacity = 0;
+    const step = (now) => {
+      revealOpacity = Math.min(1, (now - start) / duration);
+      redrawAllOverlays();
+      if (revealOpacity < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
   }
 
   function renderLocationBadge() {
@@ -748,6 +899,19 @@
     const ctx = canvas.getContext("2d");
     ctx.clearRect(0, 0, canvas.width / dpr, canvas.height / dpr);
 
+    if (state.spotActive) {
+      // No ticks, no "look here" box: that would give the mistake away.
+      // Only a faint highlight on the line currently hovered/focused.
+      lines.forEach((line) => {
+        if (!line.box_2d) return;
+        if (lineHighlight.index === line.index && lineHighlight.imageId === imageId) {
+          const rect = boxToRect(line.box_2d, canvas);
+          drawRoundedRect(ctx, rect.x, rect.y, rect.w, rect.h, 6, "#2c4d78", 3);
+        }
+      });
+      return;
+    }
+
     lines.forEach((line) => {
       if (!line.box_2d) return;
       if (line.sympy_ok === true) {
@@ -759,8 +923,11 @@
     if (loc && loc.line && loc.box_2d && loc.image_id === imageId && loc.mode !== "no_error") {
       const color = loc.mode === "ask_to_explain" ? "#b8791a" : "#c2342f";
       const rect = boxToRect(loc.box_2d, canvas);
+      ctx.save();
+      ctx.globalAlpha = revealOpacity; // gently fades in right after the spot reveal
       drawRoundedRect(ctx, rect.x, rect.y, rect.w, rect.h, 8, color, 3);
       drawTag(ctx, rect.x, rect.y, "Look here", color);
+      ctx.restore();
     }
   }
 
@@ -874,6 +1041,9 @@
     state.phase = null;
     state.level = 0;
     state.done = false;
+    state.spotActive = false;
+    state.spotTried = [];
+    revealOpacity = 1;
     overlays.length = 0;
     setHidden($("teacher-toggle"), true);
     closeTeacherPanel();

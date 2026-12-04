@@ -96,7 +96,9 @@ class Analysis(BaseModel):
 # off_topic    - unrelated to the maths
 # wants_answer - they asked for the final answer outright
 Label = Literal["correct", "progress", "incorrect", "confused", "question", "off_topic", "wants_answer"]
-Phase = Literal["awaiting_confirm", "fix_line", "finish", "explain", "done"]
+# "spot" (BUILD_PLAN "Phase 5b"): the student is asked to find the broken
+# line themselves before it is revealed. Pure code, no AI call.
+Phase = Literal["awaiting_confirm", "spot", "fix_line", "finish", "explain", "done"]
 Language = Literal["English", "Hindi", "Hinglish"]
 
 
@@ -147,6 +149,7 @@ class SessionState(BaseModel):
     phase: Phase = "awaiting_confirm"
     ladder_level: int = 0
     stuck_count: int = 0
+    spot_attempts: int = 0          # wrong guesses in the "find it yourself" stage
     last_good_sympy: Optional[str] = None   # the student's latest verified line in the finish phase
     last_good_kind: LineKind = "reasoning"
     last_good_text: Optional[str] = None    # how the student wrote it, for the tutor's context

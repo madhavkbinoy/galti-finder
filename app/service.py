@@ -8,17 +8,19 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Optional, Tuple
 
+from .config import settings
 from .image_prep import prepare_images
 from .llm.client import record_calls
-from .models import HistoryItem, Language, QuestionMode, SessionState, TutorReply
+from .models import Directive, HistoryItem, Language, QuestionMode, SessionState, TutorReply
 from .pipeline.analyse import analyse
 from .pipeline.solver import solve
 from .pipeline.transcriber import transcribe
 from .session import store
+from .tutor import spot as spot_messages
 from .tutor.assessor import assess
 from .tutor.leak_guard import FALLBACK, LEVEL_FALLBACK_EN, find_leak
 from .tutor.responder import respond
-from .tutor.state_machine import next_turn, start
+from .tutor.state_machine import next_turn, spot_guess, start
 from .tutor.verification import final_checkable, fix_checkable, verify_fix, verify_progress
 
 _executor = ThreadPoolExecutor(max_workers=4)
@@ -156,22 +158,71 @@ def confirm(session_id: str, question_text: Optional[str], edited_lines: Dict[in
         state.diagnosis = analysis.diagnosis
         state.location = analysis.location
 
-        phase, level, directive = start(state.location)
+        phase, level, directive = start(state.location, settings.spot_first)
 
-        reply = respond(state, directive, student_message=None)
-        reply = _guarded_reply(state, directive, reply, student_message=None, phase=phase)
+        if phase == "spot":
+            # Pure code, no AI call: finding your own mistake is the point.
+            message, plan = spot_messages.prompt(state.language), None
+        else:
+            reply = respond(state, directive, student_message=None)
+            reply = _guarded_reply(state, directive, reply, student_message=None, phase=phase)
+            message, plan = reply.message, reply.plan
     _merge_calls(state, _tag_stage(log, "confirm"))
 
     state.phase, state.ladder_level = phase, level
-    state.history.append(HistoryItem(role="tutor", text=reply.message, level=level, plan=reply.plan))
+    state.history.append(HistoryItem(role="tutor", text=message, level=level, plan=plan))
     store.save(state)
     return state
+
+
+def spot(session_id: str, line: Optional[int]) -> Tuple[SessionState, HistoryItem, str]:
+    """The student's guess at the broken line, before it is revealed (see
+    tutor/state_machine.spot_guess and tutor/spot.py for the templates)."""
+    state = _get_or_raise(session_id)
+    if state.phase != "spot":
+        raise ValueError("This session isn't waiting for a line guess.")
+    if line is not None and not (1 <= line <= len(state.transcript.lines)):
+        raise ValueError(f"Line {line} isn't one of the working lines.")
+
+    error_line = state.location.line if state.location else None
+    result, new_phase, new_attempts = spot_guess(error_line, line, state.spot_attempts)
+    student_item = HistoryItem(role="student", text=spot_messages.guess_text(state.language, line),
+                               label="spot_guess")
+
+    if result == "try_again":
+        tutor_item = HistoryItem(role="tutor",
+                                 text=spot_messages.try_again_message(state.language, line, error_line))
+        state.phase, state.spot_attempts = new_phase, new_attempts
+        state.history.append(student_item)
+        state.history.append(tutor_item)
+        store.save(state)
+        return state, tutor_item, result
+
+    # found or revealed: the AI takes over from here, same as the ordinary opening.
+    situation = "spotted" if result == "found" else "opening"
+    directive = Directive(level=0, phase=new_phase, situation=situation, allow_corrected_step=False)
+    with record_calls() as log:
+        reply = respond(state, directive, student_message=None)
+        reply = _guarded_reply(state, directive, reply, student_message=None, phase=new_phase)
+    _merge_calls(state, _tag_stage(log, "spot"))
+
+    message = reply.message
+    if result == "revealed" and line is not None:  # a second wrong guess: acknowledge it first
+        message = spot_messages.reveal_after_miss(state.language, error_line) + message
+    state.phase, state.ladder_level, state.spot_attempts = new_phase, 0, new_attempts
+    tutor_item = HistoryItem(role="tutor", text=message, level=0, plan=reply.plan)
+    state.history.append(student_item)
+    state.history.append(tutor_item)
+    store.save(state)
+    return state, tutor_item, result
 
 
 def turn(session_id: str, message: str) -> Tuple[SessionState, HistoryItem]:
     state = _get_or_raise(session_id)
     if state.phase == "awaiting_confirm":
         raise ValueError("Please confirm your working first.")
+    if state.phase == "spot":
+        raise ValueError("Tap the line you think went wrong first.")
 
     if state.phase == "done":
         state.history.append(HistoryItem(role="student", text=message))
@@ -247,6 +298,7 @@ def teacher_view(session_id: str) -> dict:
         "phase": state.phase,
         "level": state.ladder_level,
         "stuck_count": state.stuck_count,
+        "spot_attempts": state.spot_attempts,
         "llm_calls": state.llm_calls,
         "calls": state.calls,
         "history": [

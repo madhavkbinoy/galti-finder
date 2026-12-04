@@ -4,6 +4,7 @@ note (quota)"). Every module imports generate_json by name, so each one that
 calls it has to be patched individually.
 """
 
+import dataclasses
 from pathlib import Path
 
 import pytest
@@ -12,8 +13,10 @@ from fastapi.testclient import TestClient
 import app.pipeline.diagnoser as diagnoser
 import app.pipeline.solver as solver
 import app.pipeline.transcriber as transcriber
+import app.service as service
 import app.tutor.assessor as assessor
 import app.tutor.responder as responder
+from app.config import settings
 from app.llm.client import LLMError
 from app.main import app as fastapi_app
 from tests.fakes import fake_generate_json, leaking_reply
@@ -35,6 +38,16 @@ def client():
     return TestClient(fastapi_app)
 
 
+@pytest.fixture
+def no_spot(monkeypatch):
+    """Phase 5b adds a "find it yourself first" stage that spot_first (on by
+    default) inserts right after confirm. Tests that are about something
+    else - the fix_line/finish/done flow, the leak guard, the call log -
+    disable it so confirm goes straight to the ordinary AI opening, exactly
+    as before Phase 5b."""
+    monkeypatch.setattr(service, "settings", dataclasses.replace(settings, spot_first=False))
+
+
 def _upload(client, mode="photo", language="English", question_text=None):
     files = [("working_photos", ("w1.jpg", WORKING.read_bytes(), "image/jpeg"))]
     if mode == "photo":
@@ -53,6 +66,12 @@ def _confirm(client, session_id):
     return resp.json()
 
 
+def _spot(client, session_id, line=None):
+    resp = client.post("/api/spot", json={"session_id": session_id, "line": line})
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
 # --- upload + confirm --------------------------------------------------------
 
 def test_upload_returns_transcript_and_images(client):
@@ -63,7 +82,7 @@ def test_upload_returns_transcript_and_images(client):
     assert body["images"][0]["url"].startswith("data:image/jpeg;base64,")
 
 
-def test_confirm_locates_the_sign_slip_on_line_two(client):
+def test_confirm_locates_the_sign_slip_on_line_two(client, no_spot):
     session_id = _upload(client)["session_id"]
     body = _confirm(client, session_id)
     assert body["location"]["line"] == 2
@@ -73,11 +92,127 @@ def test_confirm_locates_the_sign_slip_on_line_two(client):
     assert body["level"] == 0
     assert body["level_name"] == "Point"
     assert body["message"]
+    assert body["spot"] is False
+
+
+# --- Phase 5b: "find it yourself first" (spot stage) ------------------------
+
+def test_confirm_enters_the_spot_stage_and_hides_the_location(client):
+    session_id = _upload(client)["session_id"]
+    body = _confirm(client, session_id)
+    assert body["phase"] == "spot"
+    assert body["spot"] is True
+    assert body["level_name"] == "Point"
+    assert body["location"]["line"] is None
+    assert body["location"]["mode"] == "spot"
+    assert all(line["sympy_ok"] is None for line in body["lines"])
+    assert body["message"]  # the templated prompt, not an AI opening
+
+
+def test_spot_right_line_is_found_and_reveals_everything(client):
+    session_id = _upload(client)["session_id"]
+    _confirm(client, session_id)
+    body = _spot(client, session_id, 2)
+    assert body["spot_result"] == "found"
+    assert body["phase"] == "fix_line"
+    assert body["level"] == 0
+    assert body["attempts"] == 0
+    assert body["location"]["line"] == 2
+    assert body["lines"] is not None
+    assert body["lines"][1]["sympy_ok"] is not None
+    assert body["message"]
+
+
+def test_spot_wrong_guess_before_the_error_says_mistake_comes_later(client):
+    session_id = _upload(client)["session_id"]
+    _confirm(client, session_id)
+    body = _spot(client, session_id, 1)  # error is on line 2
+    assert body["spot_result"] == "try_again"
+    assert body["phase"] == "spot"
+    assert body["location"] is None
+    assert "later" in body["message"].lower()
+
+
+def test_spot_wrong_guess_after_the_error_says_before_that_line(client):
+    session_id = _upload(client)["session_id"]
+    _confirm(client, session_id)
+    body = _spot(client, session_id, 3)  # error is on line 2
+    assert body["spot_result"] == "try_again"
+    assert "before line" in body["message"].lower()
+
+
+def test_spot_two_wrong_guesses_reveals(client):
+    session_id = _upload(client)["session_id"]
+    _confirm(client, session_id)
+    _spot(client, session_id, 1)
+    body = _spot(client, session_id, 3)
+    assert body["spot_result"] == "revealed"
+    assert body["phase"] == "fix_line"
+    assert body["attempts"] == 2
+    assert body["location"]["line"] == 2
+    assert body["message"].startswith("Not quite: it's line 2.")
+
+
+def test_spot_not_sure_reveals_immediately(client):
+    session_id = _upload(client)["session_id"]
+    _confirm(client, session_id)
+    body = _spot(client, session_id, None)
+    assert body["spot_result"] == "revealed"
+    assert body["phase"] == "fix_line"
+    assert body["location"]["line"] == 2
+    assert not body["message"].startswith("Not quite")
+
+
+def test_turn_during_the_spot_stage_is_400(client):
+    session_id = _upload(client)["session_id"]
+    _confirm(client, session_id)
+    resp = client.post("/api/turn", json={"session_id": session_id, "message": "hi"})
+    assert resp.status_code == 400
+
+
+def test_spot_outside_the_spot_stage_is_400(client, no_spot):
+    session_id = _upload(client)["session_id"]
+    _confirm(client, session_id)  # spot_first is off: lands straight in fix_line
+    resp = client.post("/api/spot", json={"session_id": session_id, "line": 2})
+    assert resp.status_code == 400
+
+
+def test_spot_out_of_range_line_is_400(client):
+    session_id = _upload(client)["session_id"]
+    _confirm(client, session_id)
+    resp = client.post("/api/spot", json={"session_id": session_id, "line": 99})
+    assert resp.status_code == 400
+
+
+def test_spot_first_off_behaves_exactly_as_before(client, no_spot):
+    session_id = _upload(client)["session_id"]
+    body = _confirm(client, session_id)
+    assert body["phase"] == "fix_line"
+    assert body["spot"] is False
+    assert body["location"]["line"] == 2
+    assert body["lines"][1]["sympy_ok"] is False  # the real sign slip, not hidden
+
+
+def test_quick_student_still_reaches_done_after_a_correct_spot(client):
+    session_id = _upload(client)["session_id"]
+    _confirm(client, session_id)
+    _spot(client, session_id, 2)
+
+    turn1 = client.post("/api/turn", json={
+        "session_id": session_id,
+        "message": "oh wait it should be 2x(x - 3) - 1(x - 3) = 0",
+    }).json()
+    assert turn1["phase"] == "finish"
+
+    turn2 = client.post("/api/turn", json={
+        "session_id": session_id, "message": "so x = 1/2 and x = 3",
+    }).json()
+    assert turn2["done"] is True
 
 
 # --- quick student reaches done --------------------------------------------
 
-def test_quick_student_reaches_done_in_two_turns(client):
+def test_quick_student_reaches_done_in_two_turns(client, no_spot):
     session_id = _upload(client)["session_id"]
     _confirm(client, session_id)
 
@@ -102,7 +237,7 @@ def test_quick_student_reaches_done_in_two_turns(client):
 
 # --- confused student climbs the ladder -------------------------------------
 
-def test_confused_student_climbs_the_ladder_before_fixing(client):
+def test_confused_student_climbs_the_ladder_before_fixing(client, no_spot):
     session_id = _upload(client)["session_id"]
     _confirm(client, session_id)
 
@@ -127,7 +262,7 @@ def test_confused_student_climbs_the_ladder_before_fixing(client):
 
 # --- leak guard: one regenerate, then the language fallback -----------------
 
-def test_leaking_reply_falls_back_to_the_safe_nudge(client, monkeypatch):
+def test_leaking_reply_falls_back_to_the_safe_nudge(client, monkeypatch, no_spot):
     monkeypatch.setattr(responder, "generate_json", leaking_reply)
     session_id = _upload(client)["session_id"]
     body = _confirm(client, session_id)
@@ -164,7 +299,7 @@ def test_unknown_session_on_teacher_view_is_404(client):
     assert resp.status_code == 404
 
 
-def test_teacher_view_reports_call_count_and_history(client):
+def test_teacher_view_reports_call_count_and_history(client, no_spot):
     session_id = _upload(client)["session_id"]
     _confirm(client, session_id)
     client.post("/api/turn", json={"session_id": session_id, "message": "I checked it, it looks fine"})
@@ -176,7 +311,7 @@ def test_teacher_view_reports_call_count_and_history(client):
     assert body["reference"]["final_answer"] == "x = 1/2, x = 3"
 
 
-def test_teacher_view_call_log_has_stages(client):
+def test_teacher_view_call_log_has_stages(client, no_spot):
     session_id = _upload(client)["session_id"]
     _confirm(client, session_id)
     client.post("/api/turn", json={"session_id": session_id, "message": "I checked it, it looks fine"})
@@ -191,7 +326,7 @@ def test_teacher_view_call_log_has_stages(client):
 
 # --- mid-turn failure does not duplicate history ----------------------------
 
-def test_failed_turn_does_not_append_or_duplicate_history(client, monkeypatch):
+def test_failed_turn_does_not_append_or_duplicate_history(client, monkeypatch, no_spot):
     session_id = _upload(client)["session_id"]
     _confirm(client, session_id)
 
@@ -222,7 +357,7 @@ def test_failed_turn_does_not_append_or_duplicate_history(client, monkeypatch):
 
 # --- Phase 5a: guided finishing (the user's live test scenario) --------------
 
-def test_student_who_cannot_factor_is_guided_to_the_end(client):
+def test_student_who_cannot_factor_is_guided_to_the_end(client, no_spot):
     session_id = _upload(client)["session_id"]
     _confirm(client, session_id)
 

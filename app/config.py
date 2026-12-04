@@ -42,6 +42,11 @@ class Settings:
     max_working_pages: int = 3
     image_max_side: int = 1600
     call_timeout_s: int = 90
+    # "Find it yourself first" (BUILD_PLAN "Phase 5b"): before revealing the
+    # red box, the tutor asks the student to guess the broken line. A pure,
+    # no-AI stage, but it changes the start of every session, so it ships
+    # behind a switch for an instant demo rollback (GALTI_SPOT_FIRST=0).
+    spot_first: bool = True
 
     def chain_for(self, task: str, light: bool = False) -> List[str]:
         """The model chain for a task; an unknown task falls back to the
@@ -54,4 +59,5 @@ class Settings:
 settings = Settings(
     gemini_api_key=os.getenv("GEMINI_API_KEY", ""),
     chains=_load_chains(),
+    spot_first=os.getenv("GALTI_SPOT_FIRST", "1") != "0",
 )
